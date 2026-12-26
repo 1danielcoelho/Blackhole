@@ -46,7 +46,7 @@ function follow(r, angle) {
 
 // The reference is slow, so the parts that check accuracy run at the same time
 if (!part || part === 'accuracy') {
-  const parts = [['basics'], ...SPINS.map((spin) => ['spin', spin])];
+  const parts = [['basics'], ...SPINS.map((spin) => ['spin', spin]), ...[0.5, 0.95].map((spin) => ['frozen', spin])];
   const codes = await Promise.all(parts.map((args) => new Promise((done) => {
     spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { stdio: 'inherit' }).on('exit', done);
   })));
@@ -136,7 +136,7 @@ async function checkSpin(spin) {
   // --- With spin, a row of pixels at a time, against the reference ---
   const push = { look: 1, size: 0.6, place: [0.5, 1, 7], velocity: [0.1, 0, 0] };
   const hole = new Hole(spin);
-  const worst = { sky: 0, spot: 0, shape: 0, shift: 0, clock: 0 };
+  const worst = { sky: 0, spot: 0, shape: 0, shift: 0, dim: 0, clock: 0 };
   let [wrong, spheres, fallen] = [0, 0, 0];
   for (const [distance, pitch, seen] of [[14, 0.3, 30], [14, 0.3, 60], [28, -0.6, 35]]) {
     const [width, fov] = [160, distance < 20 ? 60 : 30];
@@ -178,7 +178,9 @@ async function checkSpin(spin) {
         }
         const v = at.v.map((c) => c / at.rate);
         const measured = frequency(end, 1 / at.rate, v, hole.a);
-        if (value > 1e-25) worst.shift = Math.max(worst.shift, Math.abs(value * measured - 1));
+        // The light of the last bits is too dim to see (0.05 ** 4), and changes a lot within a step
+        const dim = value < 0.05 ? 'dim' : 'shift';
+        if (value > 1e-25) worst[dim] = Math.max(worst[dim], Math.abs(value * measured - 1));
         worst.clock = Math.max(worst.clock, Math.abs(second - at.tau));
         // Length contraction makes it smaller in our coordinates, never larger
         const away = Math.hypot(...end.x.map((c, i) => c - at.x[i]));
@@ -190,8 +192,52 @@ async function checkSpin(spin) {
   report(`shadow ${name}`, wrong, 1, ' pixels');
   report(`direction of the sky ${name}`, worst.sky, 0.003, ' rad');
   report(`frequency on ${spheres} pixels of a sphere ${name}, ${fallen} of them past the horizon`, 100 * worst.shift, 5, ' %');
+  report(`frequency where it is almost black ${name}`, 100 * worst.dim, 25, ' %');
   report(`its clock ${name}`, worst.clock, 0.05, ' s');
   report(`its size ${name}`, worst.shape, 1.02, ' times its radius');
+}
+
+async function checkFrozen(spin) {
+  // --- What fell in only goes around with the horizon, so after each turn it looks the same ---
+  // At first the shader still finds it above the horizon, and later at the horizon itself
+  const hole = new Hole(spin);
+  const turn = (2 * Math.PI) / hole.turning;
+  const width = 300;
+  const [clocks, moments] = [[], []];
+  let worst = 0;
+  for (const [place, pitch] of [[[3, 0.8, 4], 0.3], [[-3, 1.2, 4], 0.1], [[0.5, -1, 5], -0.5]]) {
+    const distance = 8;
+    const camera = [0, distance * Math.sin(pitch), distance * Math.cos(pitch)];
+    const ahead = hole.lookBack(camera, { delay: true, bend: true });
+    const drop = { look: 1, size: 0.45, place, velocity: [0, 0, 0] };
+    const { crossing } = hole.fall(place, drop.velocity);
+    const look = (seen) => capture({ distance, pitch, fov: 40, width, height: width, spin, drop, seen, ahead });
+    // Rays get closer to the horizon by a factor of e in this time
+    const pace = (2 * hole.outer) / (hole.outer - hole.inner);
+    const frozen = crossing.T + 5 * pace;
+    for (let phase = 0; phase < 4; phase++) {
+      const seen = frozen + (phase / 4) * turn;
+      const first = await look(seen);
+      for (const turns of [1, 2, 3, 10]) {
+        const later = await look(seen + turns * turn);
+        let wrong = 0;
+        for (let i = 0; i < 4 * width; i += 4) {
+          const [was, is] = [first, later].map((pixels) => pixels[i + 3] === 100 + ORBITING);
+          if (was !== is) wrong++;
+          if (!was || !is) continue;
+          clocks.push(Math.abs(first[i + 1] - later[i + 1]));
+          moments.push(Math.abs(first[i + 2] - (later[i + 2] + turns * turn)));
+        }
+        worst = Math.max(worst, wrong);
+      }
+    }
+  }
+  const name = `of something frozen, after more turns with ${100 * spin}% spin`;
+  report(`outline ${name}`, worst, 8, ` of ${width} pixels`);
+  // Right at the outline, everything changes a lot within a pixel
+  const most = (errors) => errors.sort((a, b) => a - b)[Math.floor(0.95 * errors.length)] ?? 1;
+  report(`clock ${name}, on 95% of ${clocks.length} pixels`, most(clocks), 0.05, ' s');
+  report(`moment ${name}`, most(moments), 0.05, ' s');
 }
 
 async function measureSpeed() {
@@ -214,6 +260,7 @@ async function measureSpeed() {
 try {
   if (part === 'basics') await checkBasics();
   else if (part === 'spin') await checkSpin(Number(spinToCheck));
+  else if (part === 'frozen') await checkFrozen(Number(spinToCheck));
   else await measureSpeed();
   if (messages.length) console.log(messages.join('\n').slice(0, 2000));
 } finally {

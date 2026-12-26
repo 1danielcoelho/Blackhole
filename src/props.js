@@ -152,11 +152,12 @@ export class Props {
     // Too much of a push could make it miss the hole, depending on the spin
     while (!(result = hole.fall(fall.place, velocity))) velocity = velocity.map((v) => 0.8 * v);
     const { path, steps, crossing } = result;
-    const last = hole.whereabouts(path, steps.at(-1));
     // Nobody sees what happens inside. But parts of the sphere are still outside for a moment,
-    // so let it go on for that long.
-    fall.duration = last.T + 0.8;
-    fall.crossing = hole.whereabouts(path, crossing);
+    // so let it go straight on from the horizon. That lasts longer than needed, because rays
+    // take big steps in time there.
+    const last = hole.whereabouts(path, crossing);
+    fall.duration = last.T + 2.5;
+    fall.crossing = last;
     const step = fall.duration / (SAMPLES - 1);
     const known = Math.floor(last.T / step) + 1;
     const samples = atTimes(steps, Array.from({ length: known }, (_, k) => k * step)).map((s) => hole.whereabouts(path, s));

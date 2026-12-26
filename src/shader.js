@@ -7,6 +7,8 @@ import { CELLS, FAR, NEAR } from './cells.js';
 import { BALLS, MAX_FALLING, ORBITING, ROWS, SAMPLES, TRAILS } from './props.js';
 import { OCTAVES, PER_OCTAVE } from './spectrum.js';
 
+const GONE = 1.4; // T after the middle of a sphere went through the horizon
+
 export const DISK_OUTER = 14;
 export const SWIRL_TIME = 60; // how long a pattern in the gas lasts, where it isn't fast
 export const SWIRL_LEVELS = 4; // each of these halves that
@@ -482,7 +484,8 @@ bool ballAt(int i, float T, bool full, inout Ball ball) {
   return exists;
 }
 
-struct Hit { int ball; float z; vec3 normal; float g; float tau; vec3 center; };
+// toCamera is the way the light went, for somebody riding on the sphere
+struct Hit { int ball; float z; vec3 normal; float g; float tau; vec3 center; vec3 toCamera; };
 
 float hand(vec2 p, float turns, float reach, float width, float blur) {
   float a = 6.2831853 * fract(turns);
@@ -505,7 +508,7 @@ vec3 dial(vec2 p, float tau, float blur) {
   return mix(colour, vec3(0.05, 0.12, 0.35), rim);
 }
 
-vec3 paint(Hit hit, float T, float pixel, vec3 toCamera) {
+vec3 paint(Hit hit, float T, float pixel) {
   vec4 ball = uBall[hit.ball];
   float start = hit.ball < ORBITING ? uPageTime : uBall[hit.ball].z;
   float tau = uDilation ? hit.tau : start + T;
@@ -523,13 +526,19 @@ vec3 paint(Hit hit, float T, float pixel, vec3 toCamera) {
   }
   // Mostly the light of the disk, plus some from our side so that nothing is ever just black
   float fromHole = max(0.0, 0.3 + 0.7 * dot(n, -normalize(hit.center)));
-  float fromUs = max(0.0, dot(n, toCamera));
+  float fromUs = max(0.0, dot(n, hit.toCamera));
   return max(lit(colour, hit.g), 0.0) * (0.15 + 0.8 * uLamp * fromHole + 0.8 * fromUs);
 }
 
 // Things don't really fall in as one solid piece. So the frequency for the last bits can come out
 // negative, but those are always almost black.
 float shiftFrom(float frequency) { return frequency > 0.02 ? 1.0 / frequency : 1e-30; }
+
+// Spheres go straight on inside, which is only right until all of them is in there. Later they'd
+// come out again on the other side of the hole. The first number is the time since the middle went in.
+bool isGone(float since, vec3 velocity, vec3 x) {
+  return since > 0.0 && (since > ${float(GONE)} || dot(velocity, x) > 0.0);
+}
 
 // The first of the near spheres on a piece of the ray, if any is closer than hit.z
 void findBall(Ray from, Ray to, uint near, inout Hit hit) {
@@ -548,7 +557,9 @@ void findBall(Ray from, Ray to, uint near, inout Hit hit) {
 
     ballAt(i, mix(from.T, to.T, closest), true, a);
     vec3 v = a.velocity / a.rate;
-    Rider o = rider(a.x, v, 1.0 / a.rate);
+    // Inside, its shape stays as it was at the horizon, like in findFallen
+    bool inside = i >= ORBITING && mix(from.T, to.T, closest) > uCrossing[i - ORBITING].w;
+    Rider o = rider(inside ? uCrossing[i - ORBITING].xyz : a.x, v, 1.0 / a.rate);
     p = measure(o, p);
     q = measure(o, q) - p;
     float A = dot(q, q), B = dot(p, q), C = dot(p, p) - size * size;
@@ -560,13 +571,14 @@ void findBall(Ray from, Ray to, uint near, inout Hit hit) {
     v = a.velocity / a.rate;
     Ray at = from;
     at.x = mix(from.x, to.x, z);
+    if (i >= ORBITING && isGone(mix(from.T, to.T, z) - uCrossing[i - ORBITING].w, v, at.x)) continue;
     at.u = mix(from.u, to.u, z);
     at.du = mix(from.du, to.du, z);
     at.n = mix(from.n, to.n, z);
     at.dn = mix(from.dn, to.dn, z);
     at.psi = mix(from.psi, to.psi, z);
     float height = max((uBend ? 1.0 / at.u : radius(at.x)) - uHorizons.x, 1e-5);
-    hit = Hit(i, z, normalize(p + z * q), shiftFrom(frequencyAt(at, height, v, 1.0 / a.rate)), a.tau, a.x);
+    hit = Hit(i, z, normalize(p + z * q), shiftFrom(frequencyAt(at, height, v, 1.0 / a.rate)), a.tau, a.x, -normalize(q));
   }
 }
 
@@ -597,13 +609,15 @@ float findFallen(Ray ray, inout Hit hit) {
       T += since;
     }
     if (D < 0.0 || T > ray.T + 0.05 || T < latest) continue;
+    if (isGone(T - where.w, v, turn(ray.x, turning * (T - ray.T)))) continue;
+    vec3 center = where.xyz + (T - where.w) * speed.xyz;
     latest = T;
     Ray spot = ray;
     spot.psi += turning * (T - ray.T);
     float up = max(height * exp(closing * (T - ray.T)), 1e-30);
     float g = shiftFrom(frequencyAt(spot, up, v, 1.0 / speed.w));
     float tau = uCrossingClock[slot] + (T - where.w) * speed.w;
-    hit = Hit(ORBITING + slot, 0.0, normalize(p + since * q), g, tau, where.xyz);
+    hit = Hit(ORBITING + slot, 0.0, normalize(p + since * q), g, tau, center, normalize(q));
   }
   return latest;
 }
@@ -720,7 +734,7 @@ void main() {
   float clear = 1.0; // share of the light from further along that still gets through
   float travelled = 0.0;
   bool captured = false, escaped = false;
-  Hit hit = Hit(-1, 1.0, vec3(0), 1.0, 0.0, vec3(0));
+  Hit hit = Hit(-1, 1.0, vec3(0), 1.0, 0.0, vec3(0), vec3(0));
 
   for (int i = 0; i < 700; i++) {
     float r = uBend ? 1.0 / ray.u : radius(ray.x);
@@ -759,7 +773,7 @@ void main() {
       if (near.y != 0u) crossTrails(ray, end, near.y, cell, pixelAngle * far, colour, clear);
       if (uDisk) crossDisk(ray, end, dl * hit.z, start, colour, clear);
       if (hit.ball >= 0) {
-        colour += clear * paint(hit, end.T, pixelAngle * far, -along);
+        colour += clear * paint(hit, end.T, pixelAngle * far);
         clear = 0.0;
       }
       if (clear < 0.005) break;
@@ -784,7 +798,7 @@ void main() {
     if (captured) {
       hit.ball = -1;
       float T = findFallen(ray, hit);
-      if (hit.ball >= 0) colour += clear * paint(hit, T, pixelAngle * travelled, hit.normal);
+      if (hit.ball >= 0) colour += clear * paint(hit, T, pixelAngle * travelled);
       else if (uHorizon) colour += clear * horizonPaint(turn(direction(ray.x, uHorizons.x), -uTurned - uSpin / uHorizons.x * ray.T));
     } else if (escaped) {
       colour += clear * max(background(d, pixel), 0.0);

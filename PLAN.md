@@ -25,7 +25,7 @@ Everything uses units where the speed of light is 1, and so is the horizon's rad
 - Its temperature is a choice. The slider ends at 700,000 K, which is what the same model gives for a hole of 100,000 suns that swallows gas as fast as the pressure of its own light allows (Eddington). Spin makes the inner part hotter: about 3 million K at the most. The camera adjusts to the disk up to 7,000 K (`MOST_ADAPTED` in `view.js`), and only partly to the extra heat from spin (`ADAPTING`). Beyond that, everything gets as overexposed as it would.
 - Spin goes up to 99.8%, the most a hole can get by swallowing gas.
 - Things that are dropped get less of a push if they'd miss the hole otherwise.
-- Spheres go on straight for the last second, after their middle has crossed the horizon. That light is always almost black.
+- Spheres go on straight and keep their shape for the last second, after their middle has crossed the horizon, until all of them is in. That decides the exact outline of what stays frozen there. That light is always almost black, unless redshift and beaming are off.
 - Spheres are bigger than planets, and don't get torn apart by tides.
 - They are lit partly from our side, or we'd rarely see them. The light from the disk's side only gets stronger when the disk is too bright for the camera.
 - The camera's own motion causes no effects: it hovers wherever you put it. A real one couldn't zoom out faster than light.
@@ -33,7 +33,7 @@ Everything uses units where the speed of light is 1, and so is the horizon's rad
 
 ## Checks
 
-`test/reference.js` follows light and falling things with the general equations of motion, straight from the metric. It shares nothing with the equations used here. `npm test` compares the paths with it, and `npm run check` the shader: directions, times, redshift and clocks, without spin and with 70% and 99.8%.
+`test/reference.js` follows light and falling things with the general equations of motion, straight from the metric. It shares nothing with the equations used here. `npm test` compares the paths with it, and `npm run check` the shader: directions, times, redshift and clocks, without spin and with 70% and 99.8%. It also checks that what is frozen at the horizon looks the same after each of its turns.
 
 ## Next
 
