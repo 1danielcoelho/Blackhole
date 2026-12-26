@@ -37,5 +37,4 @@ Everything uses units where the speed of light is 1, and so is the horizon's rad
 
 ## Next
 
-1. **Anti-aliasing.** The thin ring around the shadow flickers a bit. Averaging a few frames with shifted pixels would fix it while nothing moves.
-2. **Blog post.** "What's this?" in the panel links to the one about Lightspeed for now.
+**Anti-aliasing.** The thin ring around the shadow flickers a bit. Averaging a few frames with shifted pixels would fix it while nothing moves.
