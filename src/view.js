@@ -1,11 +1,12 @@
 // Everything three.js: textures, uniforms and the passes that make up a frame.
 
 import * as THREE from 'three';
-import { hoverRate, lookBack } from './physics.js';
-import { LOOKS, MAX_FALLING, ORBITERS, SAMPLES, lapAt } from './props.js';
+import { CELLS } from './cells.js';
+import { Hole } from './physics.js';
+import { BALLS, LOOKS, MAX_FALLING, ORBITING, ROWS, SAMPLES, TRAILS } from './props.js';
 import { Resolution } from './resolution.js';
 import {
-  SWIRL_TIME, finishFragment, fullscreenVertex, growFragment, shrinkFragment, traceFragment,
+  DISK_OUTER, HEAT_SAMPLES, SWIRL_LEVELS, SWIRL_TIME, finishFragment, fullscreenVertex, growFragment, shrinkFragment, traceFragment,
 } from './shader.js';
 import { brightness, buildLookup } from './spectrum.js';
 import { CLOUD_SIZE, LOOK_HEIGHT, LOOK_WIDTH, buildClouds, buildLooks } from './textures.js';
@@ -13,8 +14,9 @@ import { CLOUD_SIZE, LOOK_HEIGHT, LOOK_WIDTH, buildClouds, buildLooks } from './
 const GLARE_LEVELS = 7;
 const GLARE_SHARE = 0.14; // of all light, spread out by the lens
 const FIELD_OF_VIEW = 60; // degrees, along the longer side of the screen
-const BALLS = ORBITERS.length + MAX_FALLING;
 const TRAIL_FADE = [20, 60]; // T after going through the horizon
+const DISK_GAIN = 5; // how bright the hottest part of the disk is without spin
+const ADAPTING = 0.25; // how much the camera adapts if spin makes it hotter: 1 is completely
 const vectors = (count, Type) => Array.from({ length: count }, () => new Type());
 
 export class View {
@@ -49,20 +51,31 @@ export class View {
     milkyWay.wrapS = THREE.RepeatWrapping;
     milkyWay.minFilter = THREE.LinearMipmapLinearFilter;
 
-    this.paths = new THREE.DataTexture(null, SAMPLES, 3 * BALLS, THREE.RGBAFormat, THREE.FloatType);
+    this.paths = new THREE.DataTexture(null, SAMPLES, ROWS * BALLS, THREE.RGBAFormat, THREE.FloatType);
+    const integers = (width, height, depth, format, internalFormat) => {
+      const texture = new THREE.Data3DTexture(null, width, height, depth);
+      return Object.assign(texture, { format, type: THREE.UnsignedIntType, internalFormat });
+    };
+    this.cells = integers(CELLS, CELLS, CELLS, THREE.RGIntegerFormat, 'RG32UI');
+    // The cells of 4 x 3 lines side by side, as a texture can't be very deep
+    this.pieces = integers(4 * CELLS, Math.ceil(TRAILS / 4) * CELLS, CELLS, THREE.RedIntegerFormat, 'R32UI');
+    this.pieces.image.data = new Uint32Array(4 * Math.ceil(TRAILS / 4) * CELLS ** 3);
+    this.heat = new THREE.DataTexture(new Float32Array(HEAT_SAMPLES), HEAT_SAMPLES, 1, THREE.RedFormat, THREE.FloatType);
+    const still = new Hole(0);
+    this.mostHeat = Math.max(...Array.from({ length: 1000 }, (_, i) => still.friction(3 + 0.005 * i)));
 
     const { Vector2, Vector3, Vector4, Matrix3 } = THREE;
     const uniforms = {
       uSize: new Vector2(), uCamera: new Vector3(), uView: new Matrix3(), uZoom: 1, uFineness: fineness,
       uBend: true, uDelay: true, uDilation: true, uShift: true, uBeaming: true,
       uDisk: true, uStars: true, uGrid: false, uSkyGrid: false, uHorizon: false,
-      uSpectra: spectra, uClouds: clouds, uLooks: looks, uMilkyWay: milkyWay, uPaths: this.paths,
-      uSkyShift: 1, uHottest: 4500, uDiskGain: 1, uSwirl: new Vector2(), uSwirlSeed: new Vector4(),
-      uBall: vectors(BALLS, Vector4), uStart: vectors(BALLS, Vector4), uAhead: vectors(BALLS, Vector4),
-      uPole: vectors(BALLS, Vector3),
-      uLap: vectors(BALLS, Vector4), uTrail: new Array(BALLS).fill(0),
+      uSpectra: spectra, uClouds: clouds, uLooks: looks, uMilkyWay: milkyWay, uHeat: this.heat,
+      uPaths: this.paths, uCells: this.cells, uPieces: this.pieces,
+      uSkyShift: 1, uHottest: 4500, uDiskGain: 1, uSwirl: vectors(SWIRL_LEVELS, Vector2),
+      uSpin: 0, uHorizons: new Vector2(1, 0), uTurned: 0, uInnermost: 3,
+      uBall: vectors(BALLS, Vector4), uTrail: vectors(TRAILS, Vector4), uWanted: 0, uFalling: 0, uPageTime: 0,
       uCrossing: vectors(MAX_FALLING, Vector4), uCrossingSpeed: vectors(MAX_FALLING, Vector4),
-      uOrbiting: 0, uFalling: 0, uPageTime: 0,
+      uCrossingClock: new Array(MAX_FALLING).fill(0),
     };
 
     this.quad = new THREE.Mesh(new THREE.BufferGeometry());
@@ -116,11 +129,45 @@ export class View {
     this.renderer.render(this.quad, this.camera);
   }
 
-  /** `T` is the time at the camera. */
-  setScene(camera, props, T, settings) {
+  setHole(hole) {
+    const { uniforms } = this.trace;
+    uniforms.uSpin.value = hole.a;
+    uniforms.uHorizons.value.set(hole.outer, hole.inner);
+    uniforms.uInnermost.value = hole.innermost;
+    // Closer together near the inner edge, where more happens. 1 is the most without spin.
+    const { data } = this.heat.image;
+    for (let i = 0; i < HEAT_SAMPLES; i++) {
+      const r = hole.innermost + (DISK_OUTER - hole.innermost) * (i / (HEAT_SAMPLES - 1)) ** 2;
+      data[i] = Math.max(0, hole.friction(r)) / this.mostHeat;
+    }
+    this.heat.needsUpdate = true;
+    this.gain = DISK_GAIN * Math.max(...data) ** -ADAPTING;
+    this.hole = hole;
+  }
+
+  setPaths({ paths, cells, pieces }) {
+    this.paths.image.data = paths;
+    this.cells.image.data = cells;
+    const { data, width, height } = this.pieces.image;
+    const size = CELLS ** 3;
+    for (let trail = 0; trail < TRAILS; trail++) {
+      const corner = CELLS * (trail % 4) + width * CELLS * Math.floor(trail / 4);
+      for (let row = 0; row < CELLS ** 2; row++) {
+        const from = trail * size + CELLS * row;
+        const to = corner + width * ((row % CELLS) + height * Math.floor(row / CELLS));
+        data.set(pieces.subarray(from, from + CELLS), to);
+      }
+    }
+    for (const texture of [this.paths, this.cells, this.pieces]) texture.needsUpdate = true;
+  }
+
+  /** The time is that of `props`. */
+  setScene(camera, props, settings) {
     const { uniforms } = this.trace;
     const set = (name, value) => (uniforms[name].value = value);
     const { effects, show } = settings;
+    const { hole, T, seen } = props;
+    if (this.hole !== hole) this.setHole(hole);
     const { right, up, back } = camera.axes();
     uniforms.uCamera.value.set(...camera.position());
     uniforms.uView.value.fromArray([...right, ...up, ...back]);
@@ -134,47 +181,39 @@ export class View {
     set('uGrid', show.grid);
     set('uSkyGrid', show.skyGrid);
     set('uHorizon', show.horizon);
-    set('uSkyShift', 1 / hoverRate(camera.distance));
+    set('uSkyShift', 1 / hole.hoverRate(camera.position()));
     set('uHottest', settings.temperature);
-    set('uDiskGain', 1.5 / brightness(settings.temperature)); // as if the exposure were set for it
+    set('uDiskGain', this.gain / brightness(settings.temperature)); // as if the exposure were set for it
     set('uPageTime', T % 43200);
+    set('uTurned', (props.turned + (T - seen) * hole.turning) % (2 * Math.PI));
 
-    // Two generations of clouds, half a life apart. Each new one looks elsewhere in the noise.
-    [0, 0.5].forEach((offset, i) => {
-      const age = T / SWIRL_TIME + offset;
-      uniforms.uSwirl.value.setComponent(i, age - Math.floor(age + 0.5));
-      uniforms.uSwirlSeed.value.setComponent(i, 0.37 + 3.1 * i);
+    // Two generations of clouds, half a life apart
+    uniforms.uSwirl.value.forEach((ages, level) => {
+      const age = (T * 2 ** level) / SWIRL_TIME;
+      ages.set(age - Math.floor(age + 0.5), age - Math.floor(age));
+      ages.y -= 0.5;
     });
 
-    const setPath = (i, { x, z, path }, since) => {
-      const start = uniforms.uStart.value[i].set(...x, since);
-      const ahead = uniforms.uAhead.value[i].set(...z, path.duration);
-      uniforms.uPole.value[i].crossVectors(start, ahead);
-    };
-    ORBITERS.forEach((o, i) => {
-      const { since, angle, tau } = lapAt(o, T);
-      uniforms.uBall.value[i].set(o.look, o.size, o.farthest, tau % 43200);
-      setPath(i, o, since);
-      uniforms.uLap.value[i].set(o.path.end.angle, o.path.end.tau, angle, o.nearest);
-      uniforms.uTrail.value[i] = show.orbiters && show.trails ? 1 : 0;
+    const trail = (i, body, brightness, side, length) =>
+      uniforms.uTrail.value[i].set(ROWS * body + 2, show.trails ? brightness : 0, side, length);
+    props.orbiting.forEach((o, i) => {
+      uniforms.uBall.value[i].set(o.look, o.size, T - o.first, 1);
+      trail(2 * i, i, show.orbiters ? 1 : 0, -1, o.half);
+      trail(2 * i + 1, i, show.orbiters ? 1 : 0, 1, o.half);
     });
-    set('uOrbiting', show.orbiters ? ORBITERS.length : 0);
+    set('uWanted', show.orbiters ? 2 ** BALLS - 1 : 2 ** BALLS - 2 ** ORBITING);
     set('uFalling', props.falling.length);
-    const seen = T - lookBack(camera.distance, effects);
     props.falling.forEach((f, i) => {
-      const { position, velocity, rate, angle, tau, T: when } = f.crossing;
-      const at = ORBITERS.length + i;
-      uniforms.uBall.value[at].set(f.look, f.size, f.reach, 0);
-      setPath(at, f, T - f.start);
-      uniforms.uLap.value[at].set(angle, tau, 0, 0);
+      const { x, v, rate, tau, T: when } = f.crossing;
+      uniforms.uBall.value[ORBITING + i].set(f.look, f.size, T - f.start, f.duration / (SAMPLES - 1));
+      uniforms.uCrossing.value[i].set(...x, f.start + when - T);
+      uniforms.uCrossingSpeed.value[i].set(...v, rate);
+      uniforms.uCrossingClock.value[i] = tau;
       const fade = (seen - f.start - when - TRAIL_FADE[0]) / (TRAIL_FADE[1] - TRAIL_FADE[0]);
-      uniforms.uTrail.value[at] = show.trails && f.path.outline ? 1 - Math.max(0, Math.min(1, fade)) : 0;
-      uniforms.uCrossing.value[i].set(...position, f.start + when - T);
-      uniforms.uCrossingSpeed.value[i].set(...velocity, rate);
+      trail(2 * ORBITING + i, ORBITING + i, 1 - Math.max(0, Math.min(1, fade)), 0, 1);
     });
     if (props.changed) {
-      this.paths.image.data = props.paths;
-      this.paths.needsUpdate = true;
+      this.setPaths(props);
       props.changed = false;
     }
   }

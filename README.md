@@ -4,7 +4,7 @@ Look at a black hole, and drop things into it. See [PLAN.md](PLAN.md) for the ph
 
 - Run: `npm start`, then open <http://localhost:8000>. There is no build step and nothing to install.
 - Test: `npm test`
-- Check the shader against independent calculations, and measure its speed: `npm run check` (needs Chrome and a GPU)
+- Check the shader against independent calculations, and measure its speed: `npm run check` (needs Chrome and a GPU). Add `accuracy` or `speed` for only one of the two.
 - Take pictures of many situations: `node test/check/shoot.js [parts of names]`
 - Deploy: push to `main`. The workflow publishes to <https://1danielcoelho.github.io/Blackhole/>.
 

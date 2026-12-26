@@ -7,13 +7,14 @@
 <canvas id="view"></canvas>
 <script type="module">
   import { Camera } from '../../src/camera.js';
+  import { Hole } from '../../src/physics.js';
   import { Props } from '../../src/props.js';
   import { EFFECTS, SHOWN } from '../../src/ui.js';
   import { View } from '../../src/view.js';
 
   const canvas = document.getElementById('view');
   const only = (names, on) => Object.fromEntries(names.map((name) => [name, on.includes(name)]));
-  const prepare = (view, { distance, yaw = 0, pitch = 0, fov, width, height, off = [], show = [] }) => {
+  const prepare = (view, { distance, yaw = 0, pitch = 0, fov, width, height, off = [], show = [], spin = 0 }) => {
     const camera = new Camera();
     Object.assign(camera, { yaw, pitch, distance });
     view.fov = fov;
@@ -22,17 +23,23 @@
       effects: only(EFFECTS, EFFECTS.filter((e) => !off.includes(e))), show: only(SHOWN, show),
       temperature: 4500,
     };
-    return { camera, settings };
+    const props = new Props();
+    if (spin) props.enter(new Hole(spin));
+    return { camera, settings, props };
   };
   const checking = new View(canvas, { check: true });
 
-  /** Where the rays of the row just above the middle end: see CHECK in shader.js. `drop` is for Props.release. */
+  /**
+   * Where the rays of the row just above the middle end: see CHECK in shader.js. `drop` is for
+   * Props.release at T = 0. `seen` is as in Props, and the time at the camera `ahead` of it.
+   */
   window.capture = (options) => {
     const { width, height } = options;
-    const { camera, settings } = prepare(checking, options);
-    const props = new Props();
+    const { camera, settings, props } = prepare(checking, options);
     if (options.drop) props.release(options.drop);
-    checking.setScene(camera, props, options.T ?? 0, settings);
+    const { seen = 0, ahead = 0 } = options;
+    props.update(seen, seen + ahead);
+    checking.setScene(camera, props, settings);
     checking.run(checking.trace, checking.light);
     const pixels = new Float32Array(4 * width);
     checking.renderer.readRenderTargetPixels(checking.light, 0, height / 2, width, 1, pixels);
@@ -42,15 +49,14 @@
   /** Milliseconds per frame. The GPU works in the background, so only reading back a pixel tells. */
   window.measure = (options, frames = 60) => {
     const view = (window.normal ??= new View(document.createElement('canvas')));
-    const { camera, settings } = prepare(view, options);
-    const props = new Props();
+    const { camera, settings, props } = prepare(view, options);
     for (let i = 0; i < (options.drops ?? 0); i++) props.drop(i % 5, () => 0);
     const pixel = new Uint16Array(4);
     const run = (count) => {
       const start = performance.now();
       for (let i = 0; i < count; i++) {
-        props.T += 0.1;
-        view.setScene(camera, props, props.T, settings);
+        props.update(props.seen + 0.1, props.T + 0.1);
+        view.setScene(camera, props, settings);
         view.draw(settings);
       }
       view.renderer.readRenderTargetPixels(view.light, 0, 0, 1, 1, pixel);

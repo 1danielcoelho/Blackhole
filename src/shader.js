@@ -1,16 +1,16 @@
 // All GLSL lives here. The black hole is drawn by following one light ray per pixel backwards
 // in time, from the camera through curved spacetime to whatever sent the light.
 //
-// Units and the time coordinate T are those of physics.js. In uniforms, T counts from now.
+// Units, coordinates and equations are those of physics.js. In uniforms, T counts from now.
 
-import { INNERMOST_ORBIT } from './physics.js';
-import { MAX_FALLING, ORBITERS, SAMPLES } from './props.js';
+import { CELLS, FAR, NEAR } from './cells.js';
+import { BALLS, MAX_FALLING, ORBITING, ROWS, SAMPLES, TRAILS } from './props.js';
 import { OCTAVES, PER_OCTAVE } from './spectrum.js';
 
-const BALLS = ORBITERS.length + MAX_FALLING;
 export const DISK_OUTER = 14;
-export const SWIRL_TIME = 60; // how long a pattern in the gas lasts
-const HOTTEST = 4.08; // where the disk is hottest
+export const SWIRL_TIME = 60; // how long a pattern in the gas lasts, where it isn't fast
+export const SWIRL_LEVELS = 4; // each of these halves that
+export const HEAT_SAMPLES = 256;
 const float = (x) => (Number.isInteger(x) ? `${x}.0` : `${x}`);
 
 export const fullscreenVertex = /* glsl */ `
@@ -19,111 +19,213 @@ void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }
 `;
 
 // --- Spacetime -----------------------------------------------------------------------------
-// The only part that knows the shape of spacetime. For a spinning hole, replace what is in
-// here: the rest works with positions, T, and the quantities these functions return. In
-// Kerr-Schild form the metric is flat space plus f * l * l, also with spin; only f, l, the way
-// rays move and the orbits change.
 const spacetime = /* glsl */ `
+uniform float uSpin; // a, from 0 to 0.5
+uniform vec2 uHorizons; // radius of the outer and the inner one
 uniform bool uBend;
 uniform bool uDelay;
 
-const float HORIZON = 1.003; // rays that get this close are treated as falling in
+const float CLOSE = 0.003; // rays that get this close to the horizon are treated as falling in
+const float FAR = ${float(FAR)}; // everything but the sky is closer
 
-// A light ray, followed backwards: v is opposite to the way the light really went
+vec3 aside(vec3 v) { return vec3(v.z, 0.0, -v.x); } // by 90 degrees around the axis, flattened
+
+vec3 turn(vec3 v, float angle) {
+  float c = cos(angle), s = sin(angle);
+  return vec3(c * v.x + s * v.z, v.y, c * v.z - s * v.x);
+}
+
+float radius(vec3 x) {
+  float b = dot(x, x) - uSpin * uSpin;
+  return sqrt(0.5 * (b + sqrt(b * b + 4.0 * uSpin * uSpin * x.y * x.y)));
+}
+vec3 place(float r, vec3 n) { return r * n + uSpin * aside(n); }
+vec3 direction(vec3 x, float r) { // the n that belongs to a place
+  vec3 n = (r * x - uSpin * aside(x)) / (r * r + uSpin * uSpin);
+  n.y = x.y / r;
+  return n;
+}
+float area(float r, vec3 n) { return r * r + uSpin * uSpin * n.y * n.y; }
+float pull(float r, vec3 n) { return r / area(r, n); } // f of the metric
+
+// Speeds of r and n that belong to a velocity
+void split(vec3 x, float r, vec3 n, vec3 v, out float dr, out vec3 dn) {
+  float w = r * r + uSpin * uSpin;
+  dr = (r * (v.x * x.x + v.z * x.z) + n.y * w * v.y) / area(r, n);
+  vec3 rest = v - dr * n;
+  dn = (r * rest - uSpin * aside(rest)) / w;
+  dn.y = rest.y / r;
+}
+
+// A light ray, followed backwards
 struct Ray {
   vec3 x;
-  vec3 v; // per unit of affine length, on which the camera sees frequency 1
-  vec3 a;
-  float E; // frequency far away
-  float bending; // 1.5 * (angular momentum)^2, constant
   float T;
+  // The motion as in physics.js. Without bending, only x and dn are used, and dn is the direction.
+  float u, du;
+  vec3 n, dn;
+  float psi;
 };
 
-vec3 acceleration(Ray ray, vec3 x) {
-  float r2 = dot(x, x);
-  return -ray.bending * x / (r2 * r2 * sqrt(r2));
+// These never change along a ray. The camera sees frequency 1.
+float E, L, K; // L and E are those of the light, not of the ray that goes back in time
+vec3 gBend; // factors in the acceleration of u
+
+float speedUp(float u) { return u * (gBend.x + u * (gBend.y - u * gBend.z)); }
+vec3 speedUp(vec3 n) {
+  float slant = uSpin * uSpin * E * E;
+  vec3 a = -(K + 2.0 * slant * n.y * n.y) * n;
+  a.y += slant * n.y;
+  return a;
+}
+
+// Speed of psi
+float dragging(float r, float du) {
+  return uSpin * (-du * r * r + uSpin * L - r * E) / (r * r - r + uSpin * uSpin);
 }
 
 // Starts at a camera that hovers in place, looking in direction d
 Ray startRay(vec3 x, vec3 d) {
-  Ray ray;
-  float r = length(x);
-  vec3 up = x / r;
-  ray.x = x;
-  ray.E = sqrt(1.0 - 1.0 / r);
-  ray.v = uBend ? d + up * dot(d, up) * (ray.E - 1.0) : d * ray.E;
-  vec3 h = cross(x, ray.v);
-  ray.bending = uBend ? 1.5 * dot(h, h) : 0.0;
-  ray.a = acceleration(ray, x);
-  ray.T = 0.0;
+  Ray ray = Ray(x, 0.0, 0.0, 0.0, vec3(0), d, 0.0);
+  float r = radius(x);
+  ray.n = direction(x, r);
+  float f = pull(r, ray.n);
+  E = sqrt(1.0 - f);
+  if (!uBend) return ray;
+  vec3 v = d + ray.n * dot(d, ray.n) * (E - 1.0);
+  float down = dot(ray.n, v);
+  vec3 lowered = v + f * (down - (E - f * down) / (1.0 - f)) * ray.n;
+  L = x.x * lowered.z - x.z * lowered.x;
+  float dr;
+  split(x, r, ray.n, v, dr, ray.dn);
+  float w = area(r, ray.n);
+  ray.u = 1.0 / r;
+  ray.du = -dr * w * ray.u * ray.u;
+  ray.dn = w * ray.dn - dragging(r, ray.du) * aside(ray.n);
+  float slant = uSpin * uSpin * E * E;
+  K = dot(ray.dn, ray.dn) - slant * ray.n.y * ray.n.y;
+  float Q = K - L * L;
+  gBend = vec3(slant - K, 1.5 * ((L - uSpin * E) * (L - uSpin * E) + Q), 2.0 * uSpin * uSpin * Q);
   return ray;
 }
 
-Ray stepRay(Ray ray, float dl) {
+// Moves only u and n on, with Nystrom's method, which is made for equations like these. Also
+// tells where they are after half of the step.
+Ray fly(Ray ray, float ds, out float half_, out vec3 middle) {
   Ray next = ray;
-  next.x = ray.x + dl * (ray.v + 0.5 * dl * ray.a);
-  next.a = acceleration(ray, next.x);
-  next.v = ray.v + 0.5 * dl * (ray.a + next.a);
-  if (!uDelay) return next;
-  if (!uBend) {
-    next.T = ray.T - dl * ray.E;
-    return next;
-  }
-  // dt = E r / (r - 1) dl, exact for a distance that changes evenly during the step
-  float h0 = max(length(ray.x) - 1.0, 1e-5), h1 = max(length(next.x) - 1.0, 1e-5);
-  float rise = log(h1 / h0);
-  float inverse = abs(h1 - h0) > 1e-3 * h0 ? rise / (h1 - h0) : 2.0 / (h0 + h1);
-  next.T = ray.T - ray.E * dl * (1.0 + inverse) + rise;
+  float a = speedUp(ray.u);
+  half_ = ray.u + ds * (0.5 * ray.du + 0.125 * ds * a);
+  float b = speedUp(half_);
+  float c = speedUp(ray.u + ds * (ray.du + 0.5 * ds * b));
+  next.u = ray.u + ds * (ray.du + ds * (a + 2.0 * b) / 6.0);
+  next.du = ray.du + ds * (a + 4.0 * b + c) / 6.0;
+  vec3 A = speedUp(ray.n);
+  middle = ray.n + ds * (0.5 * ray.dn + 0.125 * ds * A);
+  vec3 B = speedUp(middle);
+  vec3 C = speedUp(ray.n + ds * (ray.dn + 0.5 * ds * B));
+  next.n = ray.n + ds * (ray.dn + ds * (A + 2.0 * B) / 6.0);
+  next.dn = ray.dn + ds * (A + 4.0 * B + C) / 6.0;
   return next;
 }
 
-float stepLength(Ray ray, float size) {
-  float r = length(ray.x);
-  float dl = size * r * mix(0.35, 1.0, smoothstep(1.0, 4.0, r)) * (1.0 + 2.0 * smoothstep(18.0, 40.0, r));
-  return min(dl, 0.5 * (r - 1.0) + 0.0005); // don't jump over the horizon
+// All the way out, from a place where little happens on the way
+Ray flyAway(Ray ray) {
+  float a;
+  vec3 b;
+  ray.psi += uSpin * ray.u;
+  ray = fly(ray, -ray.u / ray.du, a, b);
+  return fly(ray, -ray.u / ray.du, a, b); // the first attempt isn't exactly at infinity
 }
 
-// The velocity a straight ray would need to really be light, for when bending is off
-vec3 asLight(Ray ray, vec3 v) {
-  if (uBend) return v;
-  float r = length(ray.x);
-  vec3 up = ray.x / r;
-  float rising = dot(v, up);
-  vec3 across = v - rising * up;
-  float square = ray.E * ray.E - (1.0 - 1.0 / r) * dot(across, across);
-  return across + up * sign(rising) * sqrt(max(square, 0.0));
+// dl is the length of the step, more or less
+Ray stepBent(Ray ray, float ds, out float dl) {
+  float half_;
+  vec3 middle;
+  Ray next = fly(ray, ds, half_, middle);
+
+  // T and psi change by things divided by the distances to both horizons. These parts are exact
+  // for a radius that changes evenly during the step.
+  float r0 = 1.0 / ray.u, r1 = 1.0 / next.u, r = 1.0 / half_;
+  float gap = uHorizons.x - uHorizons.y;
+  vec2 h0 = max(r0 - uHorizons, 1e-5), h1 = max(r1 - uHorizons, 1e-5);
+  vec2 rise = log(h1 / h0);
+  vec2 slope = h1 - h0;
+  vec2 mean = mix(2.0 / (h0 + h1), rise / slope, greaterThan(abs(slope), 1e-3 * h0)) * ds;
+  mean.y = -mean.y;
+  float w = r * r + uSpin * uSpin * middle.y * middle.y;
+  dl = ds * (area(r0, ray.n) + 4.0 * w + area(r1, next.n)) / 6.0;
+  next.psi = ray.psi + uSpin / gap * (rise.x - rise.y + dot(mean, uSpin * L - E * uHorizons));
+  if (uDelay) {
+    float outward = (uHorizons.x * rise.x - uHorizons.y * rise.y) / gap;
+    next.T = ray.T - E * (dl + ds * (1.0 + (r0 + 4.0 * r + r1) / 6.0)) + outward
+      - dot(mean, (E - uSpin * L) * uHorizons - uSpin * uSpin * E) / gap;
+  }
+  next.x = place(r1, turn(next.n, next.psi));
+  return next;
 }
 
-// Frequency measured by gas circling at angular speed w, relative to the camera's
-float frequencyInDisk(Ray ray, vec3 x, float w) {
-  float r = length(x);
-  float swept = w * length(x.xz);
-  float rate = inversesqrt(max(1.0 - 1.0 / r - swept * swept, 0.02));
-  return rate * (ray.E + w * cross(x, ray.v).y);
+Ray stepRay(Ray ray, float ds, out float dl) {
+  Ray next = ray;
+  if (uBend) next = stepBent(ray, ds, dl);
+  else {
+    dl = ds;
+    next.x += ds * ray.dn;
+    if (uDelay) next.T -= ds;
+  }
+  return next;
 }
 
-// Same for something with velocity u per unit of its own time, which uses up uT of T. height
-// is the distance from the horizon, which may be far too small to get from x.
-float frequencyAt(Ray ray, vec3 x, float height, vec3 u, float uT) {
-  vec3 up = normalize(x);
-  vec3 k = -asLight(ray, ray.v);
-  float rising = dot(k, up);
-  float kT = (ray.E * (1.0 + height) + rising) / height;
-  float f = 1.0 / (1.0 + height);
-  float falling = dot(u, up);
-  return kT * (uT * (1.0 - f) - f * falling) - dot(k, u) - f * rising * (uT + falling);
+float stepSize(Ray ray, float r, float size) {
+  if (r > FAR) { // nothing to miss out here
+    if (!uBend) return max(r - FAR, 0.1);
+    float ds = 0.15 / sqrt(K + 1e-6);
+    if (ray.du > 0.0) ds = min(ds, min(1.02 / FAR - ray.u, 0.25 * ray.u) / ray.du);
+    return ds;
+  }
+  float dl = size * r * mix(0.3, 1.0, smoothstep(1.0, 4.0, r));
+  // Don't jump over the horizon
+  if (!uBend) return min(dl, 0.5 * (r - uHorizons.x) + 0.0005);
+  float ds = min(dl * ray.u * ray.u, (0.3 * (r - uHorizons.x) + 0.0005) / (abs(ray.du) * r * r + 1e-6));
+  return min(ds, 0.3 / (abs(dragging(r, ray.du)) + 1e-6));
+}
+
+// Without bending, light gets the energy that it has when it really goes this way
+float frequencyStraight(Ray ray, vec3 v, float vT) {
+  float r = radius(ray.x);
+  vec3 n = direction(ray.x, r);
+  float f = pull(r, n), c = -dot(ray.dn, n);
+  float S = sqrt(max(1.0 - f + f * c * c, 1e-4));
+  float lowered = c > 0.0 ? (c + S) / max(1.0 - f, 1e-3) : (1.0 - c * c) / (S - c);
+  return E * vT - E / S * dot(f * lowered * n - ray.dn, v);
+}
+
+float frequencyBent(Ray ray, float height, vec3 v, float vT) {
+  float r = uHorizons.x + height;
+  vec3 n = turn(ray.n, ray.psi);
+  float dr;
+  vec3 dn;
+  split(place(r, n), r, n, v, dr, dn);
+  float outward = (ray.du / (ray.u * ray.u) + r * E - uSpin * L) / (height * (r - uHorizons.y));
+  return E * vT + dot(turn(ray.dn, ray.psi), dn) - outward * dr;
+}
+
+// Frequency for something with velocity v per unit of its own time, which uses up vT of T.
+// height is the distance from the horizon, which may be far too small to get from the ray.
+float frequencyAt(Ray ray, float height, vec3 v, float vT) {
+  return uBend ? frequencyBent(ray, height, v, vT) : frequencyStraight(ray, v, vT);
 }
 
 // Offsets from a small moving object, at one moment of T, turned into what somebody riding on
 // it would measure. That covers both the curvature of space and length contraction.
 struct Rider { vec3 up; float stretch; vec3 push; };
 
-Rider rider(vec3 center, vec3 u, float uT) {
-  float f = uBend ? 1.0 / length(center) : 0.0;
+Rider rider(vec3 center, vec3 v, float vT) {
+  float r = max(radius(center), 0.1);
   Rider o;
-  o.up = normalize(center);
+  o.up = direction(center, r);
+  float f = uBend ? pull(r, o.up) : 0.0;
   o.stretch = sqrt(1.0 + f) - 1.0;
-  vec3 p = u + uT * f / (1.0 + f) * o.up;
+  vec3 p = v + vT * f / (1.0 + f) * o.up;
   p += o.stretch * dot(p, o.up) * o.up;
   o.push = p / sqrt(1.0 + sqrt(1.0 + dot(p, p)));
   return o;
@@ -134,7 +236,7 @@ vec3 measure(Rider o, vec3 d) {
   return d + dot(d, o.push) * o.push;
 }
 
-float diskSpeed(float r) { return sqrt(0.5 / (r * r * r)); }
+float diskSpeed(float r) { return 0.70710678 / (r * sqrt(r) + uSpin * 0.70710678); }
 `;
 
 // --- Colours -------------------------------------------------------------------------------
@@ -249,8 +351,9 @@ uniform bool uDisk;
 uniform highp sampler3D uClouds;
 uniform float uHottest; // K
 uniform float uDiskGain;
-uniform vec2 uSwirl; // age of the two generations of clouds, from -0.5 to 0.5 of SWIRL_TIME
-uniform vec4 uSwirlSeed; // where in the noise each generation looks
+uniform vec2 uSwirl[${SWIRL_LEVELS}]; // age of the two generations of clouds, from -0.5 to 0.5 of their life
+uniform float uInnermost; // orbit that is stable
+uniform highp sampler2D uHeat; // from friction, see View
 const float OUTER = ${float(DISK_OUTER)};
 
 float halfThickness(float r) { return 0.02 + 0.075 * r; }
@@ -258,48 +361,76 @@ float halfThickness(float r) { return 0.02 + 0.075 * r; }
 // The gas turns faster further in, which would wind any pattern up forever. Real turbulence
 // keeps making new ones, so two generations take turns. Each fades in once it has been drawn out
 // into streaks a little, and out again before the streaks get too thin.
-vec2 clouds(vec3 x, float r, float T) {
+vec2 clouds(vec3 x, float speed, float T, int level) {
   vec2 sum = vec2(0);
+  float life = ${float(SWIRL_TIME)} / float(1 << level);
   for (int i = 0; i < 2; i++) {
-    float age = uSwirl[i] + T / ${float(SWIRL_TIME)};
+    float age = uSwirl[level][i] + T / life;
     age -= floor(age + 0.5);
-    float angle = -diskSpeed(r) * ${float(SWIRL_TIME)} * (age + 0.8);
-    float c = cos(angle), s = sin(angle);
-    // Circling takes z towards x
-    vec3 q = vec3(c * x.x + s * x.z, x.y, c * x.z - s * x.x) + uSwirlSeed[i] * vec3(1, 3, 7);
-    float large = texture(uClouds, q * vec3(0.09, 0.14, 0.09)).r;
-    vec2 small = texture(uClouds, q * vec3(0.31, 0.5, 0.31) + 0.37).rg;
-    vec2 wisps = texture(uClouds, q * vec3(0.8, 1.4, 0.8) + 0.71).rg;
+    vec3 q = turn(x, -speed * life * (age + 0.8));
+    q.y = x.y;
+    q += (0.37 + 3.1 * float(i) + 1.7 * float(level)) * vec3(1, 3, 7);
+    float large = textureLod(uClouds, q * vec3(0.09, 0.14, 0.09), 0.0).r;
+    vec2 small = textureLod(uClouds, q * vec3(0.31, 0.5, 0.31) + 0.37, 0.0).rg;
+    vec2 wisps = textureLod(uClouds, q * vec3(0.8, 1.4, 0.8) + 0.71, 0.0).rg;
     sum += (1.0 - 2.0 * abs(age)) * vec2(0.45 * large + 0.33 * small.x + 0.22 * wisps.x, 0.6 * small.y + 0.4 * wisps.y);
   }
   return sum;
 }
 
+float friction(float r) {
+  float s = sqrt((r - uInnermost) / (OUTER - uInnermost)) * ${float(HEAT_SAMPLES - 1)};
+  int i = int(s);
+  return mix(texelFetch(uHeat, ivec2(i, 0), 0).r, texelFetch(uHeat, ivec2(min(i + 1, ${HEAT_SAMPLES - 1}), 0), 0).r, s - float(i));
+}
+
+// Frequency that gas circling at some speed would measure
+float frequencyInDisk(Ray ray, vec3 x, float speed) {
+  float r = radius(x);
+  vec3 n = direction(x, r);
+  vec3 v = speed * aside(x);
+  float along = 1.0 + dot(n, v);
+  float rate = inversesqrt(max(1.0 - dot(v, v) - pull(r, n) * along * along, 0.004));
+  if (uBend) return rate * (E - speed * L);
+  ray.x = x;
+  return frequencyAt(ray, 0.0, rate * v, rate);
+}
+
+// Distance from the axis, in terms of radius
+float diskRadius(vec3 x) { return sqrt(max(dot(x.xz, x.xz) - uSpin * uSpin, 0.0)); }
+
 // Adds the light of a piece of the ray to colour, and takes away what it hides from clear
 void crossDisk(Ray from, Ray to, float dl, float start, inout vec3 colour, inout float clear) {
-  float top = 3.0 * halfThickness(max(length(from.x.xz), length(to.x.xz)));
+  float r0 = diskRadius(from.x), r1 = diskRadius(to.x);
+  float nearest = min(r0, r1), farthest = max(r0, r1);
+  float top = 3.0 * halfThickness(farthest);
   if (min(from.x.y, to.x.y) > top || max(from.x.y, to.x.y) < -top) return;
-  float nearest = min(length(from.x.xz), length(to.x.xz));
-  if (nearest > OUTER || max(length(from.x.xz), length(to.x.xz)) < ${float(INNERMOST_ORBIT)}) return;
-  int count = clamp(int(ceil(distance(from.x, to.x) / (uFineness * (0.05 + 0.035 * nearest)))), 1, 10);
+  if (nearest > OUTER || farthest < uInnermost) return;
+  int count = clamp(int(ceil(distance(from.x, to.x) / (uFineness * (0.03 + 0.04 * nearest)))), 1, 10);
   float part = 1.0 / float(count);
   for (int i = 0; i < count; i++) {
     float z = (float(i) + start) * part;
     vec3 x = mix(from.x, to.x, z);
-    float r = length(x.xz);
-    if (r < ${float(INNERMOST_ORBIT)} || r > OUTER) continue;
+    float r = diskRadius(x);
+    if (r < uInnermost || r > OUTER) continue;
     float h = x.y / halfThickness(r);
-    float profile = exp(-0.5 * h * h) * smoothstep(${float(INNERMOST_ORBIT)}, 3.6, r) * smoothstep(OUTER, 8.0, r);
+    float profile = exp(-0.5 * h * h) * smoothstep(uInnermost, 1.2 * uInnermost, r) * smoothstep(OUTER, 8.0, r);
     if (profile < 0.01) continue;
-    vec2 n = clouds(x, r, mix(from.T, to.T, z));
+    float T = mix(from.T, to.T, z);
+    float speed = diskSpeed(r);
+    // Close in, where everything is faster, clouds must not live as long
+    float level = clamp(log2(speed / 0.14), 0.0, ${float(SWIRL_LEVELS - 1)});
+    float blend = smoothstep(0.3, 0.7, fract(level));
+    vec2 n = vec2(0);
+    if (blend < 1.0) n += (1.0 - blend) * clouds(x, speed, T, int(level));
+    if (blend > 0.0) n += blend * clouds(x, speed, T, int(level) + 1);
     // Dense in the middle, broken up into clouds towards the edges
     float density = smoothstep(0.0, 0.9, 1.1 * profile + 2.2 * (n.x - 0.6)) * profile;
     if (density < 0.002) continue;
-    float g = 1.0 / max(frequencyInDisk(from, x, diskSpeed(r)), 0.05);
-    // Heated by friction (a standard thin disk), and in the outer parts by light from further in
-    float friction = 27.0 / (r * r * r) * (1.0 - sqrt(${float(INNERMOST_ORBIT)} / r)) * 17.65;
-    float shine = 0.10 * (${float(HOTTEST)} / r) * (${float(HOTTEST)} / r);
-    float temperature = uHottest * pow((friction + shine) / 1.1, 0.25) * (0.65 + 0.7 * n.y);
+    float g = 1.0 / max(frequencyInDisk(from, x, speed), 0.05);
+    // Heated by friction, and in the outer parts also by light from further in
+    float far = 4.08 / max(r, 3.0);
+    float temperature = uHottest * pow((friction(r) + 0.1 * far * far) / 1.1, 0.25) * (0.65 + 0.7 * n.y);
     // Length as the gas measures it, so that what it hides doesn't depend on who is looking
     float opacity = 1.0 - exp(-7.0 * density * dl * part / g);
     colour += clear * opacity * uDiskGain * max(glow(temperature, g), 0.0);
@@ -310,52 +441,41 @@ void crossDisk(Ray from, Ray to, float dl, float start, inout vec3 colour, inout
 
 // --- Spheres -------------------------------------------------------------------------------
 const spheres = /* glsl */ `
-const int ORBITING = ${ORBITERS.length}; // these come first, then the falling ones
-uniform vec4 uBall[${BALLS}]; // look, radius, farthest distance, own time at the start of its path
-uniform vec4 uStart[${BALLS}]; // direction where its path starts, time since then
-uniform vec4 uAhead[${BALLS}]; // direction in which it goes on from there, duration of the path
-uniform vec3 uPole[${BALLS}]; // at right angles to the two directions above, so to its whole path
-uniform vec4 uLap[${BALLS}]; // angle and own time covered by its path, angle at the start, closest distance
+const int ORBITING = ${ORBITING}; // these come first, then the falling ones
+uniform vec4 uBall[${BALLS}]; // look, radius, time since the first sample of its path, time between samples
 uniform vec4 uCrossing[${MAX_FALLING}]; // where it goes through the horizon, and when
 uniform vec4 uCrossingSpeed[${MAX_FALLING}]; // per T, and own time per T
-uniform int uOrbiting;
+uniform float uCrossingClock[${MAX_FALLING}]; // own time then
+uniform uint uWanted; // which spheres to show, one bit each
 uniform int uFalling;
 uniform bool uDilation;
 uniform float uPageTime; // T since the page was opened, up to whole hours
-uniform highp sampler2D uPaths; // see Props
+uniform highp sampler2D uPaths; // these three are explained in Props
+uniform highp usampler3D uCells;
+uniform highp usampler3D uPieces;
 uniform mediump sampler2DArray uLooks;
+
+ivec3 cellAt(vec3 x) {
+  float r = length(x);
+  return ivec3((x * max(log(r / ${float(NEAR)}) / ${Math.log(FAR / NEAR)}, 0.0) / r * 0.5 + 0.5) * ${CELLS - 0.001});
+}
 
 struct Ball { vec3 x; vec3 velocity; float rate; float tau; };
 
-vec3 onPath(int i, int row, float s) { // s from 0 to 1
-  s *= ${float(SAMPLES - 1)};
-  int c = min(int(s), ${SAMPLES - 2});
-  row += 3 * i;
-  return mix(texelFetch(uPaths, ivec2(c, row), 0).xyz, texelFetch(uPaths, ivec2(c + 1, row), 0).xyz, s - float(c));
-}
-
-// Orbits repeat their path, each time further around. Returns which lap it is in.
-float splitLaps(int i, inout float s) {
-  float laps = i < ORBITING ? floor(s) : 0.0;
-  s -= laps;
-  return laps;
-}
-
 // Where a sphere is at a time. Returns false if it doesn't exist then.
 bool ballAt(int i, float T, bool full, inout Ball ball) {
-  float s = (uStart[i].w + T) / uAhead[i].w;
-  float laps = splitLaps(i, s);
-  bool exists = s >= 0.0 && s <= 1.0;
+  float s = (uBall[i].z + T) / uBall[i].w;
+  bool exists = s >= 0.0 && s < ${float(SAMPLES - 1)};
   if (exists) {
-    vec3 p = onPath(i, 0, s);
-    float angle = uLap[i].z + laps * uLap[i].x + p.y;
-    vec3 up = cos(angle) * uStart[i].xyz + sin(angle) * uAhead[i].xyz;
-    ball.x = p.x * up;
-    ball.tau = uBall[i].w + laps * uLap[i].y + p.z;
+    int c = int(s), row = ${ROWS} * i;
+    s -= float(c);
+    vec4 p = mix(texelFetch(uPaths, ivec2(c, row), 0), texelFetch(uPaths, ivec2(c + 1, row), 0), s);
+    ball.x = p.xyz;
+    ball.tau = p.w;
     if (full) {
-      vec3 v = onPath(i, 1, s);
-      ball.velocity = v.x * up + p.x * v.y * (cos(angle) * uAhead[i].xyz - sin(angle) * uStart[i].xyz);
-      ball.rate = v.z;
+      vec4 v = mix(texelFetch(uPaths, ivec2(c, row + 1), 0), texelFetch(uPaths, ivec2(c + 1, row + 1), 0), s);
+      ball.velocity = v.xyz;
+      ball.rate = v.w;
     }
   }
   return exists;
@@ -386,7 +506,7 @@ vec3 dial(vec2 p, float tau, float blur) {
 
 vec3 paint(Hit hit, float T, float pixel, vec3 toCamera) {
   vec4 ball = uBall[hit.ball];
-  float start = hit.ball < ORBITING ? uPageTime : uStart[hit.ball].w;
+  float start = hit.ball < ORBITING ? uPageTime : uBall[hit.ball].z;
   float tau = uDilation ? hit.tau : start + T;
   vec3 n = hit.normal;
   pixel /= ball.y;
@@ -406,15 +526,15 @@ vec3 paint(Hit hit, float T, float pixel, vec3 toCamera) {
   return max(lit(colour, hit.g), 0.0) * (0.15 + 0.8 * fromHole + 0.8 * fromUs);
 }
 
-// The first sphere on a piece of the ray, if any is closer than hit.z
-void findBall(Ray from, Ray to, inout Hit hit) {
-  float nearest = min(length(from.x), length(to.x)), farthest = max(length(from.x), length(to.x));
+// Things don't really fall in as one solid piece. So the frequency for the last bits can come out
+// negative, but those are always almost black.
+float shiftFrom(float frequency) { return frequency > 0.02 ? 1.0 / frequency : 1e-30; }
+
+// The first of the near spheres on a piece of the ray, if any is closer than hit.z
+void findBall(Ray from, Ray to, uint near, inout Hit hit) {
   for (int i = 0; i < ORBITING + uFalling; i++) {
-    if (i < ORBITING && i >= uOrbiting) continue;
-    vec4 info = uBall[i];
-    if (nearest > info.z + info.y || farthest < uLap[i].w - info.y) continue;
-    float over = dot(from.x, uPole[i]), under = dot(to.x, uPole[i]);
-    if (min(over, under) > info.y || max(over, under) < -info.y) continue; // it never leaves its plane
+    if ((near >> i & 1u) == 0u) continue;
+    float size = uBall[i].y;
     Ball a = Ball(vec3(0), vec3(0), 1.0, 0.0), b = a;
     if (!ballAt(i, to.T, false, b)) continue;
     if (!ballAt(i, from.T, false, a)) continue;
@@ -423,109 +543,122 @@ void findBall(Ray from, Ray to, inout Hit hit) {
     vec3 along = q - p;
     float closest = clamp(-dot(p, along) / max(dot(along, along), 1e-12), 0.0, 1.0);
     vec3 miss = p + closest * along;
-    if (dot(miss, miss) > info.y * info.y) continue;
+    if (dot(miss, miss) > size * size) continue;
 
     ballAt(i, mix(from.T, to.T, closest), true, a);
-    vec3 u = a.velocity / a.rate;
-    Rider o = rider(a.x, u, 1.0 / a.rate);
+    vec3 v = a.velocity / a.rate;
+    Rider o = rider(a.x, v, 1.0 / a.rate);
     p = measure(o, p);
     q = measure(o, q) - p;
-    float A = dot(q, q), B = dot(p, q), C = dot(p, p) - info.y * info.y;
+    float A = dot(q, q), B = dot(p, q), C = dot(p, p) - size * size;
     float D = B * B - A * C;
     if (D < 0.0) continue;
     float z = C < 0.0 ? 0.0 : (-B - sqrt(D)) / A;
     if (z < 0.0 || z > hit.z) continue;
+    ballAt(i, mix(from.T, to.T, z), true, a); // that is when the light left
+    v = a.velocity / a.rate;
     Ray at = from;
     at.x = mix(from.x, to.x, z);
-    at.v = mix(from.v, to.v, z);
-    float height = max(length(at.x) - 1.0, 1e-5);
-    hit = Hit(i, z, normalize(p + z * q), 1.0 / max(frequencyAt(at, at.x, height, u, 1.0 / a.rate), 1e-9), a.tau, a.x);
+    at.u = mix(from.u, to.u, z);
+    at.du = mix(from.du, to.du, z);
+    at.n = mix(from.n, to.n, z);
+    at.dn = mix(from.dn, to.dn, z);
+    at.psi = mix(from.psi, to.psi, z);
+    float height = max((uBend ? 1.0 / at.u : radius(at.x)) - uHorizons.x, 1e-5);
+    hit = Hit(i, z, normalize(p + z * q), shiftFrom(frequencyAt(at, height, v, 1.0 / a.rate)), a.tau, a.x);
   }
 }
 
 // A ray that ends at the horizon still has all of the past ahead of it: the closer it gets, the
-// further back it reaches. So it can meet whatever went through the horizon at this spot. Here
-// only T changes, and the distance from the horizon follows from it. This is what keeps things
-// that fell in visible, in principle forever.
+// further back it reaches, while it only moves around the hole together with the horizon. So it
+// can meet whatever went through the horizon at this spot. This is what keeps things that fell
+// in visible, in principle forever.
 float findFallen(Ray ray, inout Hit hit) {
   float latest = -1e9;
   if (!uBend || !uDelay) return latest;
-  vec3 x = normalize(ray.x);
-  float height = length(ray.x) - 1.0;
+  float turning = uSpin / uHorizons.x, closing = 0.5 * (uHorizons.x - uHorizons.y) / uHorizons.x;
+  float height = 1.0 / ray.u - uHorizons.x;
   for (int slot = 0; slot < uFalling; slot++) {
-    float radius = uBall[ORBITING + slot].y;
+    float size = uBall[ORBITING + slot].y;
     vec4 where = uCrossing[slot], speed = uCrossingSpeed[slot];
-    vec3 u = speed.xyz / speed.w;
-    Rider o = rider(where.xyz, u, 1.0 / speed.w);
-    vec3 p = measure(o, x - where.xyz), q = measure(o, -speed.xyz);
-    float A = dot(q, q), B = dot(p, q), C = dot(p, p) - radius * radius;
-    float D = B * B - A * C;
-    if (D < 0.0) continue;
-    float since = (-B + sqrt(D)) / A;
-    float T = where.w + since;
-    if (T > ray.T + 0.05 || T < latest) continue;
+    vec3 v = speed.xyz / speed.w;
+    Rider o = rider(where.xyz, v, 1.0 / speed.w);
+    // The spot goes around in a circle, so treating it as a straight line takes a few attempts
+    float T = where.w, since, D;
+    vec3 p, q;
+    for (int i = 0; i < (uSpin > 0.0 ? 4 : 1); i++) {
+      vec3 x = turn(ray.x, turning * (T - ray.T));
+      p = measure(o, x - where.xyz - (T - where.w) * speed.xyz);
+      q = measure(o, turning * aside(x) - speed.xyz);
+      float A = dot(q, q), B = dot(p, q);
+      D = B * B - A * (dot(p, p) - size * size);
+      since = (-B + sqrt(max(D, 0.0))) / A;
+      T += since;
+    }
+    if (D < 0.0 || T > ray.T + 0.05 || T < latest) continue;
     latest = T;
-    float up = max(height * exp(0.5 * (T - ray.T)), 1e-30);
-    float g = 1.0 / max(frequencyAt(ray, x, up, u, 1.0 / speed.w), 1e-30);
-    hit = Hit(ORBITING + slot, 0.0, normalize(p + since * q), g, uLap[ORBITING + slot].y + since * speed.w, where.xyz);
+    Ray spot = ray;
+    spot.psi += turning * (T - ray.T);
+    float up = max(height * exp(closing * (T - ray.T)), 1e-30);
+    float g = shiftFrom(frequencyAt(spot, up, v, 1.0 / speed.w));
+    float tau = uCrossingClock[slot] + (T - where.w) * speed.w;
+    hit = Hit(ORBITING + slot, 0.0, normalize(p + since * q), g, tau, where.xyz);
   }
   return latest;
 }
 `;
 
 // --- Trails --------------------------------------------------------------------------------
-// The paths of the spheres, drawn as thin tubes that glow. A path lies in a plane, and a ray
-// rarely crosses that more than twice, so this costs little.
+// The paths of the spheres, drawn as thin tubes that glow
 const trails = /* glsl */ `
-uniform float uTrail[${BALLS}]; // brightness
+uniform vec4 uTrail[${TRAILS}]; // row in uPaths, brightness, side (1 ahead, -1 behind, 0 both), length
 
-// How much of a pixel is covered by the piece of a path that is in the same direction as x
-float tube(int i, vec3 x, vec3 along, float s, float width, out float when) {
-  vec3 p = onPath(i, 2, s); // distance, its change per angle, T
-  when = p.z;
-  float r = length(x);
-  vec3 up = x / r;
-  vec3 onward = normalize(p.y * up + p.x * cross(uPole[i], up));
-  vec3 across = cross(along, onward);
-  float miss = (r - p.x) * abs(dot(up, across)) / max(length(across), 1e-4);
-  return 1.0 - smoothstep(0.5 * width, 1.5 * width, abs(miss));
+// Closest points of from + t * along and a + s * piece, the second only up to its ends
+float missBy(vec3 from, vec3 along, vec3 a, vec3 piece, out float t, out float s) {
+  vec3 d = from - a;
+  float A = dot(along, along), B = dot(along, piece), C = dot(piece, piece);
+  float D = dot(along, d), F = dot(piece, d);
+  s = clamp((A * F - B * D) / max(A * C - B * B, 1e-6 * A * C), 0.0, 1.0);
+  t = (B * s - D) / A;
+  return length(d + t * along - s * piece);
 }
 
-void crossTrails(Ray from, Ray to, float pixel, inout vec3 colour, inout float clear) {
-  for (int i = 0; i < ORBITING + uFalling; i++) {
-    if (uTrail[i] == 0.0) continue;
-    float a = dot(from.x, uPole[i]), b = dot(to.x, uPole[i]);
-    if (a * b >= 0.0) continue;
-    float z = a / (a - b);
-    vec3 x = mix(from.x, to.x, z);
-    float r = length(x);
-    if (r > uBall[i].z + 1.0 || r < uLap[i].w - 1.0) continue;
-    float T = mix(from.T, to.T, z);
-    vec3 along = normalize(to.x - from.x);
-    float thickness = min(0.025, 3.0 * pixel); // or they'd be in the way up close
-    float width = thickness + 0.5 * pixel;
-    float around = atan(dot(x, uAhead[i].xyz), dot(x, uStart[i].xyz)) - uLap[i].z;
-    float line = 0.0, when;
-    if (i < ORBITING) {
-      // Half a turn behind it and half a turn ahead
-      float s = (uStart[i].w + T) / uAhead[i].w;
-      float laps = splitLaps(i, s);
-      float angle = laps * uLap[i].x + onPath(i, 0, s).y;
-      float ahead = around - angle;
-      ahead -= 6.2831853 * floor(ahead / 6.2831853 + 0.5);
-      s = (angle + ahead) / uLap[i].x;
-      splitLaps(i, s);
-      line = tube(i, x, along, s, width, when);
-      line *= (1.0 - smoothstep(2.0, 3.1, abs(ahead))) * (ahead > 0.0 ? 0.4 : 1.0);
-    } else {
-      // All of it. A path may go around more than once.
-      around -= 6.2831853 * floor(around / 6.2831853);
-      for (; around < uLap[i].x; around += 6.2831853) {
-        float part = tube(i, x, along, around / uLap[i].x, width, when);
-        line = max(line, part * (when > uStart[i].w + T ? 0.4 : 1.0));
-      }
+void crossTrails(Ray from, Ray to, uint near, ivec3 cell, float pixel, inout vec3 colour, inout float clear) {
+  float thickness = min(0.025, 3.0 * pixel); // or they'd be in the way up close
+  float width = thickness + 0.5 * pixel;
+  vec3 along = to.x - from.x;
+  for (int i = 0; i < ${TRAILS}; i++) {
+    if ((near >> i & 1u) == 0u || uTrail[i].y == 0.0) continue;
+    int row = int(uTrail[i].x);
+    float now = uBall[row / ${ROWS}].z;
+    // The texture of pieces has 4 x 3 lines side by side
+    uint pieces = texelFetch(uPieces, ivec3(cell.xy + ${CELLS} * ivec2(i & 3, i >> 2), cell.z), 0).r;
+    int first = int(pieces >> 16), end = first + int(pieces & 65535u);
+    vec4 b = texelFetch(uPaths, ivec2(first, row), 0);
+    float t, s;
+    if (end - first < 20) {
+      // Most rays aren't even close to a straight line from the first to the last point. An
+      // orbit is quite straight for that long, but something that was dropped can turn suddenly.
+      vec3 all = texelFetch(uPaths, ivec2(end, row), 0).xyz - b.xyz;
+      float bulge = length(all) * (i < 2 * ORBITING ? 0.15 : 0.5) + 1.5 * width;
+      if (missBy(from.x, along, b.xyz, all, t, s) > bulge) continue;
     }
-    line *= uTrail[i] * thickness / width;
+    float best = 1.5 * width, when = 0.0, at = 0.0;
+    for (int k = first; k < end; k++) {
+      vec4 a = b;
+      b = texelFetch(uPaths, ivec2(k + 1, row), 0);
+      float miss = missBy(from.x, along, a.xyz, b.xyz - a.xyz, t, s);
+      if (t < 0.0 || t >= 1.0 || miss >= best) continue;
+      best = miss;
+      when = mix(a.w, b.w, s) - now;
+      at = t;
+    }
+    if (best >= 1.5 * width) continue;
+    float ahead = when - mix(from.T, to.T, at);
+    if (ahead * uTrail[i].z < 0.0) continue;
+    float line = 1.0 - smoothstep(0.5 * width, 1.5 * width, best);
+    if (uTrail[i].z != 0.0) line *= 1.0 - smoothstep(0.65, 1.0, abs(ahead) / uTrail[i].w);
+    line *= uTrail[i].y * (ahead > 0.0 ? 0.4 : 1.0) * thickness / width;
     colour += clear * line * vec3(0.55, 0.8, 1.0);
     clear *= 1.0 - line;
   }
@@ -545,6 +678,7 @@ uniform float uZoom; // tangent of half the vertical field of view
 uniform float uFineness; // 1 is normal, larger is faster
 uniform bool uGrid;
 uniform bool uHorizon;
+uniform float uTurned; // angle of the horizon now
 
 ${spacetime}
 ${colours}
@@ -580,59 +714,68 @@ void main() {
   Ray ray = startRay(uCamera, normalize(uView * vec3(p, -1.0)));
   float pixelAngle = 2.0 * uZoom / uSize.y;
   float start = dither(gl_FragCoord.xy);
-  float escape = max(100.0, 1.5 * length(uCamera));
 
   vec3 colour = vec3(0);
   float clear = 1.0; // share of the light from further along that still gets through
   float travelled = 0.0;
-  bool captured = false;
+  bool captured = false, escaped = false;
   Hit hit = Hit(-1, 1.0, vec3(0), 1.0, 0.0, vec3(0));
 
-  for (int i = 0; i < 400; i++) {
-    float r = length(ray.x);
-    if (r < HORIZON) { captured = true; break; }
-    if (r > escape && dot(ray.x, ray.v) > 0.0) break;
-    float dl = stepLength(ray, 0.06 * uFineness);
-    Ray next = stepRay(ray, dl);
+  for (int i = 0; i < 700; i++) {
+    float r = uBend ? 1.0 / ray.u : radius(ray.x);
+    if (r < uHorizons.x + CLOSE) { captured = true; break; }
+    float ds = stepSize(ray, r, 0.09 * uFineness);
+    if (r > FAR) {
+      if (!uBend && dot(ray.x, ray.dn) > 0.0) { escaped = true; break; }
+      if (uBend && ray.u < -1.1 * ray.du * ds) { ray = flyAway(ray); escaped = true; break; }
+    }
+    float dl;
+    Ray next = stepRay(ray, ds, dl);
 
-    hit.ball = -1;
-    hit.z = 1.0;
-    findBall(ray, next, hit);
-    Ray end = next;
-    if (hit.ball >= 0) {
-      end.x = mix(ray.x, next.x, hit.z);
-      end.T = mix(ray.T, next.T, hit.z);
-    }
+    if (r < FAR) {
+      ivec3 cell = cellAt(0.5 * (ray.x + next.x));
+      uvec2 near = texelFetch(uCells, cell, 0).rg;
+      hit.ball = -1;
+      hit.z = 1.0;
+      near.x &= uWanted;
+      if (near.x != 0u) findBall(ray, next, near.x, hit);
+      Ray end = next;
+      if (hit.ball >= 0) {
+        end.x = mix(ray.x, next.x, hit.z);
+        end.T = mix(ray.T, next.T, hit.z);
+      }
 #ifdef CHECK
-    if (hit.ball >= 0) { result = vec4(hit.g, hit.tau, end.T, 100.0 + float(hit.ball)); return; }
+      if (hit.ball >= 0) { result = vec4(hit.g, hit.tau, end.T, 100.0 + float(hit.ball)); return; }
 #endif
-    if (uGrid && ray.x.y * end.x.y < 0.0) {
-      float z = ray.x.y / (ray.x.y - end.x.y);
-      float slant = max(abs(normalize(ray.v).y), 0.05);
-      float line = planeGrid(mix(ray.x, end.x, z), pixelAngle * (travelled + dl) / sqrt(slant));
-      colour += clear * line * vec3(0.12, 0.5, 0.65);
-      clear *= 1.0 - line;
+      vec3 along = normalize(next.x - ray.x);
+      float far = travelled + distance(ray.x, end.x);
+      if (uGrid && ray.x.y * end.x.y < 0.0) {
+        float z = ray.x.y / (ray.x.y - end.x.y);
+        float line = planeGrid(mix(ray.x, end.x, z), pixelAngle * far / sqrt(max(abs(along.y), 0.05)));
+        colour += clear * line * vec3(0.12, 0.5, 0.65);
+        clear *= 1.0 - line;
+      }
+      if (near.y != 0u) crossTrails(ray, end, near.y, cell, pixelAngle * far, colour, clear);
+      if (uDisk) crossDisk(ray, end, dl * hit.z, start, colour, clear);
+      if (hit.ball >= 0) {
+        colour += clear * paint(hit, end.T, pixelAngle * far, -along);
+        clear = 0.0;
+      }
+      if (clear < 0.005) break;
     }
-    crossTrails(ray, end, pixelAngle * (travelled + dl), colour, clear);
-    if (uDisk) crossDisk(ray, end, dl * hit.z, start, colour, clear);
-    travelled += dl * hit.z;
-    if (hit.ball >= 0) {
-      colour += clear * paint(hit, end.T, pixelAngle * travelled, -normalize(end.x - ray.x));
-      clear = 0.0;
-    }
-    if (clear < 0.005) break;
+    travelled += distance(ray.x, next.x);
     ray = next;
   }
 
   // These are needed for every pixel, or they can't be compared with the neighbours'
-  vec3 d = normalize(ray.v);
+  vec3 d = normalize(uBend ? turn(ray.n, ray.psi) : ray.dn);
   float pixel = max(length(dFdx(d)), length(dFdy(d)));
   pixel = clamp(pixel, 0.05 * pixelAngle, 1.0);
 
 #ifdef CHECK
   if (captured) {
     float T = findFallen(ray, hit);
-    result = hit.ball >= 0 ? vec4(hit.g, hit.tau, T, 100.0 + float(hit.ball)) : vec4(normalize(ray.x), -1.0);
+    result = hit.ball >= 0 ? vec4(hit.g, hit.tau, T, 100.0 + float(hit.ball)) : vec4(normalize(ray.x), -1.0 + ray.T);
   } else result = vec4(d, 1.0);
   return;
 #endif
@@ -641,8 +784,8 @@ void main() {
       hit.ball = -1;
       float T = findFallen(ray, hit);
       if (hit.ball >= 0) colour += clear * paint(hit, T, pixelAngle * travelled, hit.normal);
-      else if (uHorizon) colour += clear * horizonPaint(normalize(ray.x));
-    } else if (dot(ray.x, ray.v) > 0.0 && length(ray.x) > 20.0) {
+      else if (uHorizon) colour += clear * horizonPaint(turn(direction(ray.x, uHorizons.x), -uTurned - uSpin / uHorizons.x * ray.T));
+    } else if (escaped) {
       colour += clear * max(background(d, pixel), 0.0);
     }
   }
@@ -687,7 +830,7 @@ void main() {
   vec2 uv = gl_FragCoord.xy / uSize;
   vec3 c = texture(uInput, uv).rgb;
   c = mix(c, texture(uGlare, uv).rgb, uGlareShare);
-  c = 1.0 - exp(-c); // like film: bright things turn white instead of being cut off
+  c = 1.0 - 1.0 / ((1.0 + 0.5 * c) * (1.0 + 0.5 * c)); // like film: bright things slowly turn white
   c = mix(12.92 * c, 1.055 * pow(max(c, 1e-6), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
   c += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
   result = vec4(c, 1.0);

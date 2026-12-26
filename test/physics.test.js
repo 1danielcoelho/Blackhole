@@ -1,45 +1,116 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fall, heightAbove, hoverRate, lap, orbitSpeed } from '../src/physics.js';
+import { Hole, atTimes } from '../src/physics.js';
+import { lower, step } from './reference.js';
 
 const near = (a, b, tolerance) => assert.ok(Math.abs(a - b) <= tolerance, `${a} is not ${b}`);
+const still = new Hole(0);
+const apart = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+
+/** The largest distance from the reference along a path given by its states. */
+function compare(hole, path, steps, until) {
+  const begin = hole.whereabouts(path, steps[0]);
+  const lowered = lower(begin.x, 1 / begin.rate, begin.v.map((v) => v / begin.rate), hole.a);
+  near(lowered.E, path.E, 1e-9);
+  let other = { x: begin.x, T: begin.T, ...lowered };
+  let [worst, tau] = [0, begin.tau];
+  while (other.T < until) {
+    const h = 0.01 * Math.hypot(...other.x);
+    other = step(other, h, hole.a);
+    tau += h;
+    const { x, tau: ours } = hole.whereabouts(path, atTimes(steps, [other.T])[0]);
+    worst = Math.max(worst, apart(x, other.x), Math.abs(ours - tau));
+  }
+  return worst;
+}
 
 test('a fall from rest takes as long as the textbook cycloid', () => {
-  const [from, to] = [10, 1];
-  const eta = Math.acos((2 * to) / from - 1);
-  near(fall(from, 0, 0, 16).crossing.tau, 0.5 * from ** 1.5 * (eta + Math.sin(eta)), 1e-3);
+  const eta = Math.acos(2 / 10 - 1);
+  near(still.fall([0, 0, 10], [0, 0, 0]).crossing.tau, 0.5 * 10 ** 1.5 * (eta + Math.sin(eta)), 1e-3);
 });
 
-test('energy is conserved along a fall that also goes around', () => {
-  const { E, L, samples } = fall(10, 0.03, 0.17, 400);
-  near(samples[0].r, 10, 1e-9);
-  for (const { r, vr, rate } of samples) {
-    if (r < 1) break; // nobody sees the rest
-    near((vr / rate) ** 2 + (1 - 1 / r) * (1 + (L / r) ** 2), E * E, 1e-3);
+test('falls match an independent calculation, with and without spin', () => {
+  for (const spin of [0, 0.6, 0.998]) {
+    const hole = new Hole(spin);
+    for (const [x, v] of [[[3, 5, 6], [0.08, 0.02, -0.05]], [[0, 8, 1], [0.05, 0, 0]], [[9, 0.5, 0], [0, 0, 0.12]]]) {
+      const { path, steps, crossing } = hole.fall(x, v);
+      const error = compare(hole, path, steps, crossing.T);
+      assert.ok(error < 0.01, `off by ${error} with spin ${spin} from ${x}`);
+    }
   }
 });
 
-test('clocks near the hole are slower', () => near(hoverRate(4 / 3), 0.5, 1e-12));
-
-test('an almost round orbit has the known period, clock rate and precession', () => {
-  const r = 9;
-  const { end, duration } = lap(r - 0.01, r + 0.01, 100);
-  near(end.angle, (2 * Math.PI) / Math.sqrt(1 - 3 / r), 1e-3);
-  near(end.angle / duration, orbitSpeed(r), 1e-6);
-  near(end.tau / duration, Math.sqrt(1 - 1.5 / r), 1e-5);
+test('orbits stay between their limits and match an independent calculation', () => {
+  for (const spin of [0, 0.6, 0.998]) {
+    const hole = new Hole(spin);
+    const path = hole.orbit(6, 12, 0.6);
+    const steps = hole.follow(path, hole.onOrbit(path, 6, [1, 0, 0], true, true), ({ T }) => T > 700);
+    const places = steps.map((s) => 1 / s.u);
+    const heights = steps.map((s) => Math.abs(s.n[1]));
+    near(Math.min(...places), 6, 1e-3);
+    near(Math.max(...places), 12, 1e-3);
+    near(Math.max(...heights), 0.6, 1e-3);
+    const error = compare(hole, path, steps, 600);
+    assert.ok(error < 0.02, `off by ${error} with spin ${spin}`);
+  }
 });
 
-test('an orbit stays between its two distances, and ends as it began', () => {
-  const { samples, outline, end } = lap(6, 12, 1000);
-  const distances = samples.map((s) => s.r);
-  near(Math.min(...distances), 6, 1e-4);
-  near(Math.max(...distances), 12, 1e-3);
-  near(end.r, 6, 1e-4);
-  near(outline.at(-1).T, end.T, 1e-6);
+test('a state on an orbit can be found again from where it is', () => {
+  const hole = new Hole(0.8);
+  const path = hole.orbit(6, 12, 0.6);
+  const steps = hole.follow(path, hole.onOrbit(path, 6, [1, 0, 0], true, true), ({ T }) => T > 500);
+  for (const s of steps.filter((_, i) => i % 97 === 0)) {
+    const again = hole.onOrbit(path, 1 / s.u, s.n, s.du < 0, s.dn[1] > 0);
+    near(again.du, s.du, 1e-3);
+    assert.ok(apart(again.dn, s.dn) < 5e-3);
+  }
+});
+
+test('an almost round orbit has the known period and clock rate', () => {
+  for (const spin of [0, 0.9]) {
+    const hole = new Hole(spin);
+    const path = hole.orbit(9 - 1e-3, 9 + 1e-3, 1e-4);
+    const steps = hole.follow(path, hole.onOrbit(path, 9, [1, 0, 0], true, true), ({ T }) => T > 20);
+    const { x, v } = hole.whereabouts(path, steps.at(-1));
+    near((x[2] * v[0] - x[0] * v[2]) / (x[0] ** 2 + x[2] ** 2), hole.orbitSpeed(9), 1e-5);
+    if (!spin) near(hole.clockRate(path, steps.at(-1)), Math.sqrt(1 - 1.5 / 9), 1e-5);
+  }
+});
+
+test('the known special radii come out', () => {
+  near(still.innermost, 3, 1e-12);
+  near(still.outer, 1, 1e-12);
+  near(new Hole(0.998).innermost, 1.237 / 2, 1e-3);
+  near(new Hole(1).innermost, 0.5, 1e-6);
+  near(still.hoverRate([0, 0, 4 / 3]), 0.5, 1e-12);
+});
+
+test('friction in the disk matches the integral it comes from', () => {
+  for (const spin of [0, 0.9]) {
+    const hole = new Hole(spin);
+    const circle = (r) => { // energy and angular momentum on a circular orbit
+      const w = hole.orbitSpeed(r);
+      const rate = 1 / Math.sqrt(1 - (r * r + hole.a ** 2) * w * w - (1 - hole.a * w) ** 2 / r);
+      const { E, p } = lower([0, 0, Math.hypot(r, hole.a)], rate, [rate * w * Math.hypot(r, hole.a), 0, 0], hole.a);
+      return { w, E, L: p[0] * Math.hypot(r, hole.a) };
+    };
+    const slope = (key, r) => (circle(r + 1e-4)[key] - circle(r - 1e-4)[key]) / 2e-4;
+    const direct = (r) => {
+      let sum = 0;
+      const h = (r - hole.innermost) / 2000;
+      for (let at = hole.innermost + h / 2; at < r; at += h) {
+        const { w, E, L } = circle(at);
+        sum += (E - w * L) * slope('L', at) * h;
+      }
+      const { w, E, L } = circle(r);
+      return (-slope('w', r) / (r * (E - w * L) ** 2)) * sum;
+    };
+    near(direct(4) / direct(8), hole.friction(4) / hole.friction(8), 1e-2 * (hole.friction(4) / hole.friction(8)));
+  }
 });
 
 test('the distance to the horizon is the sum of what rulers in between measure', () => {
   let sum = 0;
-  for (let r = 4.0005; r < 20; r += 0.001) sum += 0.001 / hoverRate(r);
-  near(heightAbove(20) - heightAbove(4), sum, 1e-4);
+  for (let r = 4.0005; r < 20; r += 0.001) sum += 0.001 / still.hoverRate([0, 0, r]);
+  near(still.heightAbove([0, 0, 20]) - still.heightAbove([0, 0, 4]), sum, 1e-4);
 });

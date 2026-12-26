@@ -1,71 +1,226 @@
-// The spheres: some in orbit, some falling in. Each moves in a plane, so its place is a distance
-// and an angle in that plane. The angle counts from the direction `x` towards the direction `z`.
+// The spheres: some in orbit, some falling in. Paths are calculated here once, and read by the
+// shader from textures.
 
-import { fall, lap } from './physics.js';
+import { CELLS, visitNear } from './cells.js';
+import { Hole, atTimes } from './physics.js';
 
 export const CLOCK = 0; // any other look is 1 + a layer of the texture from textures.js
 export const LOOKS = 4;
 export const MAX_FALLING = 8;
 export const SAMPLES = 1024; // per path
-const TURN = 2 * Math.PI;
+export const ROWS = 3; // per path, in `paths`
+const SPACING = 0.05; // between the points of a line, as a fraction of the distance
+const CORNER = 0.995; // or less if it turns more than this, the cosine of about 6 degrees
 
 /** `tilt` is from the plane of the disk, around a horizontal line in the direction `node`. */
-const orbiter = ({ look, size, nearest, farthest, tilt, node, start }) => {
-  const [c, s] = [Math.cos(node), Math.sin(node)];
-  return {
-    look, size, nearest, farthest,
-    x: [c, 0, s],
-    z: [s * Math.cos(tilt), Math.sin(tilt), -c * Math.cos(tilt)],
-    start, // T at the closest point of the first lap
-    path: lap(nearest, farthest, SAMPLES),
-  };
-};
-
-/** Tilted, so that they spend most of the time outside of the disk. */
-export const ORBITERS = [
-  orbiter({ look: CLOCK, size: 0.6, nearest: 6, farthest: 12, tilt: 0.75, node: 5.2, start: -215 }),
-  orbiter({ look: 4, size: 0.9, nearest: 10, farthest: 18, tilt: 0.45, node: 1.2, start: -20 }),
+const ORBITS = [
+  { look: CLOCK, size: 0.6, nearest: 6, farthest: 12, tilt: 0.75, node: 5.2, start: -215 },
+  { look: 4, size: 0.9, nearest: 10, farthest: 18, tilt: 0.45, node: 1.2, start: -20 },
 ];
+export const ORBITING = ORBITS.length;
+export const BALLS = ORBITING + MAX_FALLING;
 
-/** Which lap an orbiter is in at a time: when that began, and its angle and own time then. */
-export function lapAt({ start, path }, T) {
-  const count = Math.floor((T - start) / path.duration);
-  return {
-    since: T - start - count * path.duration,
-    angle: (count * path.end.angle) % TURN,
-    tau: count * path.end.tau,
-  };
+// Lines, in this order: for each orbit the part behind and the part ahead, then the falls
+export const TRAILS = 2 * ORBITING + MAX_FALLING;
+
+// An orbit never ends, so only the part that can be seen around now is known, one sample per
+// second. Light from the other side of the hole can be old, and lines go half a turn each way.
+const BEFORE = 500;
+const CHUNK = 64;
+const OLDEST_LIGHT = 80; // that still matters, before the moment that we see near the hole
+const NEWEST_LIGHT = 30; // and after
+
+class Orbit {
+  constructor(spec) {
+    Object.assign(this, spec);
+    this.reach = this.farthest + 1;
+  }
+
+  /** Continue around another hole, from about where it is. `seen` is T now, near the hole. */
+  enter(hole, seen) {
+    const before = this.steps && this.stateAt(seen);
+    const path = hole.orbit(this.nearest, this.farthest, Math.sin(this.tilt));
+    let state;
+    if (before) {
+      const { n, psi, du, dn, u, tau } = before;
+      const [c, s] = [Math.cos(psi), Math.sin(psi)];
+      state = hole.onOrbit(path, 1 / u, [c * n[0] + s * n[2], n[1], c * n[2] - s * n[0]], du < 0, dn[1] > 0);
+      Object.assign(state, { T: seen, tau });
+    } else {
+      state = hole.onOrbit(path, this.nearest, [Math.cos(this.node), 0, Math.sin(this.node)], true, true);
+      state.T = this.start;
+    }
+    this.hole = hole;
+    this.path = path;
+    this.first = Math.floor(seen) - BEFORE;
+    const past = hole.follow(path, state, ({ T }) => T < this.first, -0.04).reverse();
+    this.steps = [...past, ...this.onward(state).slice(1)];
+    // How long half a turn takes on average
+    const turns = this.steps.slice(1).reduce((sum, s, i) => {
+      const [p, q] = [this.steps[i], s].map(({ n }) => n);
+      return sum + Math.acos(Math.min(1, p[0] * q[0] + p[1] * q[1] + p[2] * q[2]));
+    }, 0) / (2 * Math.PI);
+    this.half = (this.steps.at(-1).T - this.steps[0].T) / turns / 2;
+  }
+
+  onward(state) {
+    return this.hole.follow(this.path, state, ({ T }) => T > this.first + SAMPLES, 0.04);
+  }
+
+  /** Forget the oldest part and calculate a new one, if it's time. */
+  update(seen) {
+    if (seen < this.first + BEFORE + CHUNK) return false;
+    this.first += CHUNK * Math.floor((seen - this.first - BEFORE) / CHUNK);
+    this.steps.push(...this.onward(this.steps.at(-1)).slice(1));
+    this.steps.splice(0, this.steps.findIndex(({ T }) => T > this.first) - 1);
+    return true;
+  }
+
+  stateAt(T) {
+    return atTimes(this.steps, [T])[0];
+  }
+
+  /** How fast its clock runs at a time, compared to one far away. */
+  clockRate(T) {
+    return this.hole.clockRate(this.path, this.stateAt(T));
+  }
 }
 
-/** How fast an orbiter's clock runs at a time, compared to one far away. */
-export function orbiterRate(orbiter, T) {
-  const { samples, duration, E } = orbiter.path;
-  const { r } = samples[Math.round((lapAt(orbiter, T).since / duration) * (SAMPLES - 1))];
-  return (1 - 1 / r) / E;
-}
-
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
 export class Props {
   constructor() {
-    this.T = 0; // now, in the time coordinate of physics.js
+    this.T = 0; // at the camera, in the time coordinate of physics.js
+    this.seen = 0; // T at which the light we see now passed near the hole
+    this.turned = 0; // angle by which the horizon has turned until then
     this.falling = [];
     this.slot = 0;
-    // Three rows for each path. At equal steps of T: distance, angle, own time; and their rates
-    // of change per T. At equal steps of the angle: distance, its change per angle, T.
-    this.paths = new Float32Array(4 * SAMPLES * 3 * (ORBITERS.length + MAX_FALLING));
-    ORBITERS.forEach((o, i) => this.store(i, o.path));
+    // For each path: position and own time at equal steps of T, their rates of change, and the
+    // points of its line with their T, counted from the start of the path
+    this.paths = new Float32Array(4 * SAMPLES * ROWS * BALLS);
+    // For each cell, the spheres (first number) and lines (second) near it, one bit each. And
+    // for each line and cell, which pieces: the first of them * 65536 + how many.
+    this.cells = new Uint32Array(2 * CELLS ** 3);
+    this.pieces = new Uint32Array(TRAILS * CELLS ** 3);
+    this.orbiting = ORBITS.map((spec) => new Orbit(spec));
+    this.enter(new Hole());
   }
 
-  store(index, { samples, outline }) {
-    const row = 3 * index;
-    const write = (row, i, values) => this.paths.set(values, 4 * (row * SAMPLES + i));
-    samples.forEach((s, i) => {
-      write(row, i, [s.r, s.angle, s.tau]);
-      write(row + 1, i, [s.vr, s.spin, s.rate]);
+  /** Put everything around another hole. What is falling starts again from the same place. */
+  enter(hole) {
+    this.hole = hole;
+    this.orbiting.forEach((o, i) => {
+      o.enter(hole, this.seen);
+      this.storeOrbit(i);
     });
-    outline?.forEach((s, i) => write(row + 2, i, [s.r, s.vr / s.spin, s.T]));
+    this.falling.forEach((f, slot) => this.storeFall(slot, f));
+  }
+
+  update(seen, T) {
+    this.turned = (this.turned + (seen - this.seen) * this.hole.turning) % (2 * Math.PI);
+    this.seen = seen;
+    this.T = T;
+    this.orbiting.forEach((o, i) => o.update(seen) && this.storeOrbit(i));
+  }
+
+  storeOrbit(i) {
+    const { hole, path, steps, first, half, size } = this.orbiting[i];
+    const states = atTimes(steps, Array.from({ length: SAMPLES }, (_, k) => first + k));
+    const samples = states.map((s) => hole.whereabouts(path, s));
+    this.storeSamples(i, samples);
+    const now = this.seen - first;
+    const line = this.storeLine(i, samples.filter(({ T }) =>
+      Math.abs(T - this.seen) < half + OLDEST_LIGHT), first);
+    const spacing = Math.max(...line.slice(1).map(({ x }, k) => Math.hypot(...x.map((v, c) => v - line[k].x[c]))));
+    const [oldest, newest] = [now - OLDEST_LIGHT, now + CHUNK + NEWEST_LIGHT];
+    const near = line.filter(({ T }, k) => k % 2 === 0 && T > oldest - 10 && T < newest + 10);
+    this.mark(0, i, near.map(({ x }) => x), size + spacing);
+    this.storePieces(2 * i, line, (T) => T > oldest - half && T < newest);
+    this.storePieces(2 * i + 1, line, (T) => T > oldest && T < newest + half);
+  }
+
+  storeFall(slot, fall) {
+    const { hole } = this;
+    const i = ORBITING + slot;
+    let { velocity } = fall;
+    let result;
+    // Too much of a push could make it miss the hole, depending on the spin
+    while (!(result = hole.fall(fall.place, velocity))) velocity = velocity.map((v) => 0.8 * v);
+    const { path, steps, crossing } = result;
+    const last = hole.whereabouts(path, steps.at(-1));
+    // Nobody sees what happens inside. But parts of the sphere are still outside for a moment,
+    // so let it go on for that long.
+    fall.duration = last.T + 0.8;
+    fall.crossing = hole.whereabouts(path, crossing);
+    const step = fall.duration / (SAMPLES - 1);
+    const known = Math.floor(last.T / step) + 1;
+    const samples = atTimes(steps, Array.from({ length: known }, (_, k) => k * step)).map((s) => hole.whereabouts(path, s));
+    for (let k = known; k < SAMPLES; k++) {
+      const more = k * step - last.T;
+      samples.push({ ...last, x: last.x.map((v, c) => v + more * last.v[c]), tau: last.tau + more * last.rate });
+    }
+    this.storeSamples(i, samples);
+    const outside = steps.filter(({ T }) => T < crossing.T).concat(crossing);
+    const line = this.storeLine(i, outside.map((s) => hole.whereabouts(path, s)), 0);
+    this.mark(0, i, [...line, ...samples.filter(({ T }, k) => k % 4 === 0 && T >= crossing.T), samples.at(-1)].map(({ x }) => x), fall.size + 0.3);
+    this.storePieces(2 * ORBITING + slot, line, () => true);
+  }
+
+  storeSamples(i, samples) {
+    samples.forEach((s, k) => {
+      this.paths.set([...s.x, s.tau], 4 * (ROWS * i * SAMPLES + k));
+      this.paths.set([...s.v, s.rate], 4 * ((ROWS * i + 1) * SAMPLES + k));
+    });
     this.changed = true;
+  }
+
+  /** Thins out the points where they are close together. Returns what is left, with T from `first`. */
+  storeLine(i, points, first) {
+    const line = [];
+    points.forEach((p, k) => {
+      const last = line.at(-1);
+      const distance = last && Math.hypot(...p.x.map((v, c) => v - last.x[c])) / p.r;
+      const turned = last && dot(p.v, last.v) < CORNER * Math.sqrt(dot(p.v, p.v) * dot(last.v, last.v));
+      if (last && k < points.length - 1 && distance < (turned ? 0.1 * SPACING : SPACING)) return;
+      line.push({ x: p.x, v: p.v, T: p.T - first });
+    });
+    line.forEach(({ x, T }, k) => this.paths.set([...x, T], 4 * ((ROWS * i + 2) * SAMPLES + k)));
+    return line;
+  }
+
+  /** Sets a bit in all cells near some points, and clears it elsewhere. */
+  mark(channel, bit, points, extra) {
+    for (let k = channel; k < this.cells.length; k += 2) this.cells[k] &= ~(1 << bit);
+    const { cells } = this;
+    visitNear(points, extra, (cell, end) => {
+      for (; cell < end; cell++) cells[2 * cell + channel] |= 1 << bit;
+    });
+    this.changed = true;
+  }
+
+  storePieces(trail, line, wanted) {
+    const pieces = this.pieces.subarray(trail * CELLS ** 3, (trail + 1) * CELLS ** 3);
+    pieces.fill(0);
+    let spacing = 0;
+    const from = line.findIndex(({ T }) => wanted(T));
+    const points = line.filter(({ T }) => wanted(T)).map(({ x }) => x);
+    for (let k = 1; k < points.length; k++) {
+      spacing = Math.max(spacing, Math.hypot(...points[k].map((v, c) => v - points[k - 1][c])));
+    }
+    // Pieces go from one point to the next, so each point belongs to two
+    visitNear(points, 0.05 + spacing / 2, (cell, end, k) => {
+      const next = from + Math.min(k + 1, points.length - 1);
+      for (; cell < end; cell++) {
+        const first = pieces[cell] ? pieces[cell] >>> 16 : from + Math.max(k - 1, 0);
+        pieces[cell] = ((first << 16) | (next - first)) >>> 0;
+      }
+    });
+    const bit = 1 << trail;
+    pieces.forEach((v, cell) => {
+      if (v) this.cells[2 * cell + 1] |= bit;
+      else this.cells[2 * cell + 1] &= ~bit;
+    });
   }
 
   /**
@@ -74,42 +229,39 @@ export class Props {
    */
   drop(look, delay, random = Math.random) {
     const height = 1.4 * (random() - 0.5); // sine of the angle above the disk
-    const around = TURN * random();
+    const around = 2 * Math.PI * random();
     const flat = Math.sqrt(1 - height * height);
     const up = [flat * Math.cos(around), height, flat * Math.sin(around)];
     const east = [-Math.sin(around), 0, Math.cos(around)];
     const north = cross(east, up);
-    const heading = TURN * random();
-    const side = east.map((v, i) => v * Math.cos(heading) + north[i] * Math.sin(heading));
+    const heading = 2 * Math.PI * random();
     const r = 8 + 4 * random();
-    // Beyond an angular momentum of about 1.9 it could stay in orbit forever
-    const sideways = (0.3 + 1.45 * random()) / r;
-    return this.release({ look, size: 0.45, r, up, side, outward: 0.1 * (random() - 0.5), sideways }, delay);
+    const outward = 0.1 * (random() - 0.5);
+    const sideways = (1.75 * random()) / r;
+    return this.release({
+      look, size: 0.45, place: up.map((v) => v * r),
+      velocity: up.map((v, i) => outward * v + sideways * (east[i] * Math.cos(heading) + north[i] * Math.sin(heading))),
+    }, delay);
   }
 
-  release({ look, size, r, up, side, outward, sideways }, delay = () => 0) {
-    const path = fall(r, outward, sideways, SAMPLES);
-    const slot = this.slot;
+  /** `velocity` is what someone hovering at `place` would measure. */
+  release({ look, size, place, velocity }, delay = () => 0) {
+    const { slot } = this;
     this.slot = (slot + 1) % MAX_FALLING;
-    this.store(ORBITERS.length + slot, path);
-    const { angle, vr, spin } = path.crossing; // where the distance is 1
-    const [c, s] = [Math.cos(angle), Math.sin(angle)];
-    const position = up.map((v, i) => v * c + side[i] * s);
-    const velocity = position.map((v, i) => v * vr + (side[i] * c - up[i] * s) * spin);
-    this.falling[slot] = {
-      look, size, path,
-      x: up,
-      z: side,
-      start: this.T - delay(up.map((v) => v * r)),
-      reach: r + 1, // it never gets further out than this
-      crossing: { ...path.crossing, position, velocity },
-    };
-    return this.falling[slot];
+    const reach = Math.hypot(...place) + 1; // it never gets further out than this
+    const fall = { look, size, place, velocity, reach, start: this.T - delay(place) };
+    this.falling[slot] = fall;
+    this.storeFall(slot, fall);
+    return fall;
   }
 
   clear() {
     this.falling = [];
     this.slot = 0;
+    for (let slot = 0; slot < MAX_FALLING; slot++) {
+      this.mark(0, ORBITING + slot, [], 0);
+      this.mark(1, 2 * ORBITING + slot, [], 0);
+    }
   }
 }
 
@@ -121,4 +273,3 @@ export function lightDelay(from, to) {
   const extra = Math.log((a + b + distance) / Math.max(a + b - distance, 1));
   return distance + extra + Math.log((b - 1) / (a - 1));
 }
-

@@ -1,5 +1,5 @@
 import { Camera, control } from './camera.js';
-import { hoverRate, lookBack } from './physics.js';
+import { Hole } from './physics.js';
 import { CLOCK, LOOKS, Props, lightDelay } from './props.js';
 import { UI } from './ui.js';
 import { View } from './view.js';
@@ -14,7 +14,6 @@ addEventListener('resize', () => view.resize());
 control(canvas, camera);
 
 const props = new Props();
-let seen = 0; // T at which the light we see now passed near the hole
 
 // --- Dropping things ------------------------------------------------------------------------
 
@@ -36,17 +35,20 @@ addEventListener('keydown', (e) => {
 function advance(dt) {
   const { effects, speed } = ui.settings;
   camera.update(dt);
+  if (ui.settings.spin !== props.hole.spin) props.enter(new Hole(ui.settings.spin));
+  const { hole } = props;
+  const place = camera.position();
   // Time passes at the normal pace for us. Deep down, that means the rest of the world hurries.
-  seen += (dt * speed) / (effects.dilation ? hoverRate(camera.distance) : 1);
+  const seen = props.seen + (dt * speed) / (effects.dilation ? hole.hoverRate(place) : 1);
   // Light takes longer to get further out, so the camera has to be at a later time there. Else
   // zooming out would show older light, and everything would seem to run backwards.
-  props.T = seen + lookBack(camera.distance, effects);
+  props.update(seen, seen + hole.lookBack(place, effects));
 }
 
 function draw() {
-  view.setScene(camera, props, props.T, ui.settings);
+  view.setScene(camera, props, ui.settings);
   view.draw(ui.settings);
-  ui.updateHud(camera.distance, seen);
+  ui.updateHud(camera.position(), props);
 }
 
 let last = performance.now();

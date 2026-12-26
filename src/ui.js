@@ -1,7 +1,7 @@
 // The panel with the readouts and the options.
 
-import { LIGHT_SECOND, heightAbove, hoverRate } from './physics.js';
-import { CLOCK, ORBITERS, orbiterRate } from './props.js';
+import { FASTEST, LIGHT_SECOND } from './physics.js';
+import { CLOCK } from './props.js';
 
 const $ = (id) => document.getElementById(id);
 export const EFFECTS = ['bend', 'delay', 'dilation', 'shift', 'beaming'];
@@ -27,18 +27,19 @@ export class UI {
     for (const name of EFFECTS) settings.effects[name] = $(name).checked;
     for (const name of SHOWN) settings.show[name] = $(name).checked;
     settings.speed = $('speed').valueAsNumber;
+    settings.spin = Math.min($('spin').valueAsNumber / 100, FASTEST);
     settings.temperature = $('temperature').valueAsNumber;
     $('speed-value').textContent = settings.speed === 0 ? 'paused' : `${settings.speed}×`;
+    $('spin-value').textContent = settings.spin === FASTEST ? '99.8%' : `${Math.round(100 * settings.spin)}%`;
     $('temperature-value').textContent = `${settings.temperature.toLocaleString('en')} K`;
   }
 
-  /** `seen` is the T at which the light we see now passed near the hole. */
-  updateHud(distance, seen) {
-    $('distance').textContent = `${((heightAbove(distance) * LIGHT_SECOND) / 1e6).toFixed(2)} million km`;
+  updateHud(camera, { hole, orbiting, seen }) {
+    $('distance').textContent = `${((hole.heightAbove(camera) * LIGHT_SECOND) / 1e6).toFixed(2)} million km`;
     const { effects, show } = this.settings;
     const rate = (r) => percent(effects.dilation ? r : 1);
-    $('yours').textContent = rate(hoverRate(distance));
-    $('orbiting').textContent = rate(orbiterRate(ORBITERS.find((o) => o.look === CLOCK), seen));
+    $('yours').textContent = rate(hole.hoverRate(camera));
+    $('orbiting').textContent = rate(orbiting.find((o) => o.look === CLOCK).clockRate(seen));
     $('orbiting-row').hidden = !show.orbiters;
   }
 }

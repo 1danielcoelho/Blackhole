@@ -22,6 +22,15 @@ const SHOTS = {
   tempered: set('temperature', 6000),
   hot: set('temperature', 15000),
   cool: set('temperature', 3500),
+  spin50: set('spin', 50),
+  spin90: set('spin', 90),
+  spinMax: set('spin', 100),
+  spinAbove: set('spin', 100) + 'camera.toPitch = 0.9;',
+  spinClose: set('spin', 100) + 'camera.toPitch = 0.25; camera.toDistance = 7;',
+  spinEdge: set('spin', 100) + 'camera.toPitch = 0.02; camera.toDistance = 14;',
+  spinSky: set('spin', 100) + set('disk', false) + set('skyGrid', true) + set('horizon', true),
+  spinFlat: set('spin', 100) + set('bend', false) + set('horizon', true),
+  spinOrbits: set('spin', 95) + set('disk', false) + 'camera.toPitch = 1.3; camera.toDistance = 40;',
   noBeaming: set('beaming', false) + set('shift', false),
 };
 const FALL = `
@@ -29,11 +38,15 @@ const FALL = `
 const RELEASE = `
   const s = Math.sin, c = Math.cos;
   [0, 1, 2, 3, 4].forEach((i) => {
-    const a = camera.yaw + 0.2 + 1.2 * (i - 2), h = 0.5;
-    props.release({ look: i % 5, size: 0.45, r: 8, up: [c(h) * s(a), s(h), c(h) * c(a)], side: [c(a), 0, -s(a)],
-      outward: 0, sideways: 0.02 * i });
+    const a = camera.yaw + 0.2 + 1.2 * (i - 2), h = 0.5, fast = 0.02 * i;
+    props.release({ look: i % 5, size: 0.45, place: [8 * c(h) * s(a), 8 * s(h), 8 * c(h) * c(a)],
+      velocity: [fast * c(a), 0, -fast * s(a)] });
   });`;
 for (const time of [10, 28, 36, 40, 60]) SHOTS[`fall${time}`] = { setUp: FALL + set('disk', false), after: RELEASE, time };
+SHOTS.spinFall = { setUp: FALL + set('disk', false) + set('spin', 95), after: RELEASE, time: 40 };
+SHOTS.spinFrozen = {
+  setUp: FALL + set('disk', false) + set('spin', 95) + set('shift', false) + set('beaming', false), after: RELEASE, time: 100,
+};
 for (const time of [40, 100]) {
   SHOTS[`frozen${time}`] = {
     setUp: FALL + set('disk', false) + set('shift', false) + set('beaming', false), after: RELEASE, time,
