@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Black hole</title>
+    <meta name="description" content="Look at a black hole, and drop things into it" />
+    <link rel="icon" href="data:," />
+    <script type="importmap">
+      { "imports": { "three": "./vendor/three.min.js" } }
+    </script>
+    <style>
+      [hidden] { display: none !important; }
+      body {
+        margin: 0;
+        overflow: hidden;
+        overscroll-behavior: none;
+        background: #000;
+        color: #fff;
+        font: 18px/1.5 system-ui, sans-serif;
+        touch-action: none;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-touch-callout: none;
+      }
+      #view {
+        display: block;
+        width: 100vw;
+        height: 100dvh;
+        cursor: grab;
+        touch-action: none;
+      }
+      #view:active { cursor: grabbing; }
+      #panel {
+        position: fixed;
+        left: max(12px, env(safe-area-inset-left));
+        top: max(12px, env(safe-area-inset-top));
+        box-sizing: border-box;
+        width: 340px;
+        max-height: calc(100dvh - 24px);
+        padding: 14px 18px;
+        overflow: auto;
+        border-radius: 10px;
+        background: #000a;
+        touch-action: pan-y;
+        font-variant-numeric: tabular-nums;
+      }
+      #readout { display: flex; gap: 14px; align-items: center; }
+      #readout svg { flex: none; width: 84px; height: 84px; }
+      #readout div { flex: 1; line-height: 1.35; }
+      #distance { font-size: 22px; font-weight: 700; white-space: nowrap; }
+      h2 { margin: 16px 0 0; font-size: inherit; }
+      dl { display: grid; grid-template-columns: 1fr auto; margin: 0; }
+      dd { margin: 0; }
+      label { display: block; margin-top: 12px; }
+      label:has([type='checkbox']) { margin-top: 4px; }
+      label:has(:disabled) { opacity: 0.55; }
+      output { float: right; }
+      input[type='range'] { display: block; width: 100%; margin: 6px 0 0; }
+      input[type='checkbox'] { width: 18px; height: 18px; vertical-align: -3px; }
+      summary { margin-top: 12px; cursor: pointer; }
+      #drop {
+        position: fixed;
+        left: 50%;
+        bottom: max(16px, env(safe-area-inset-bottom));
+        display: flex;
+        gap: 10px;
+        transform: translateX(-50%);
+      }
+      button {
+        padding: 10px 20px;
+        border: 1px solid #fff6;
+        border-radius: 10px;
+        background: #000a;
+        color: inherit;
+        font: inherit;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      button:hover { background: #333c; }
+      button:active { background: #666c; }
+      @media (max-width: 1000px) and (min-width: 501px) {
+        #drop { left: auto; right: max(12px, env(safe-area-inset-right)); transform: none; }
+      }
+      @media (max-width: 600px), (max-height: 600px) {
+        /* No room for both the options and the buttons */
+        body:has(#options[open]) #drop { display: none; }
+      }
+      @media (max-width: 500px) {
+        #panel { right: max(12px, env(safe-area-inset-right)); width: auto; }
+        button { padding: 10px 14px; }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="panel">
+      <div id="readout">
+        <svg viewBox="-50 -50 100 100" role="img" aria-label="Your clock">
+          <circle r="48" fill="#ebeae0" />
+          <path d="M0-46V-36M0 46V36M46 0H36M-46 0H-36" stroke="#000" stroke-width="4" />
+          <path id="black-hand" d="M0 5V-24" stroke="#000" stroke-width="6" stroke-linecap="round" />
+          <path id="red-hand" d="M0 7V-37" stroke="#d81510" stroke-width="4" stroke-linecap="round" />
+        </svg>
+        <div>You are at<br /><span id="distance"></span></div>
+      </div>
+      <h2>How fast clocks run</h2>
+      <dl>
+        <dt>Yours</dt><dd id="yours"></dd>
+        <dt>Outer clock</dt><dd id="outer"></dd>
+        <dt>Inner clock</dt><dd id="inner"></dd>
+      </dl>
+      <details id="options">
+        <summary>Options</summary>
+        <h2>Effects</h2>
+        <label><input id="bend" type="checkbox" checked /> Bending of light</label>
+        <label><input id="delay" type="checkbox" checked /> Light travel delay</label>
+        <label><input id="dilation" type="checkbox" checked /> Time dilation</label>
+        <label><input id="shift" type="checkbox" checked /> Redshift and blueshift (color)</label>
+        <label><input id="beaming" type="checkbox" checked /> Beaming (brightness)</label>
+        <h2>Show</h2>
+        <label><input id="disk" type="checkbox" checked /> Accretion disk</label>
+        <label><input id="stars" type="checkbox" checked /> Stars</label>
+        <label><input id="orbiters" type="checkbox" checked /> Clocks and planets in orbit</label>
+        <label><input id="grid" type="checkbox" /> Grid around the hole</label>
+        <label><input id="skyGrid" type="checkbox" /> Grid on the sky</label>
+        <label><input id="horizon" type="checkbox" /> Paint the event horizon</label>
+        <label><input id="glare" type="checkbox" checked /> Camera glare</label>
+        <label>Speed of time <output id="speed-value"></output>
+          <input id="speed" type="range" min="0" max="20" step="1" value="5" /></label>
+        <label>Spin of the hole <output>coming later</output>
+          <input id="spin" type="range" min="0" max="1" step="0.01" value="0" disabled /></label>
+        <label>Disk temperature <output id="temperature-value"></output>
+          <input id="temperature" type="range" min="2000" max="20000" step="500" value="4500" /></label>
+        <label>Brightness <output id="exposure-value"></output>
+          <input id="exposure" type="range" min="-8" max="8" step="0.5" value="0" /></label>
+        <label>Field of view <output id="fov-value"></output>
+          <input id="fov" type="range" min="20" max="130" step="1" value="60" /></label>
+      </details>
+    </div>
+    <div id="drop">
+      <button id="drop-ball">Drop a ball</button>
+      <button id="drop-clock">Drop a clock</button>
+      <button id="clear">Clear</button>
+    </div>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
