@@ -27,10 +27,10 @@ export class UI {
     for (const name of EFFECTS) settings.effects[name] = $(name).checked;
     for (const name of SHOWN) settings.show[name] = $(name).checked;
     settings.speed = $('speed').valueAsNumber;
-    settings.spin = Math.min($('spin').valueAsNumber / 100, FASTEST);
+    settings.spin = Math.min($('spin').valueAsNumber, FASTEST);
     settings.temperature = $('temperature').valueAsNumber;
     $('speed-value').textContent = settings.speed === 0 ? 'paused' : `${settings.speed}×`;
-    $('spin-value').textContent = settings.spin === FASTEST ? '99.8%' : `${Math.round(100 * settings.spin)}%`;
+    $('spin-value').textContent = settings.spin === FASTEST ? `${FASTEST}` : settings.spin.toFixed(2);
     $('temperature-value').textContent = `${settings.temperature.toLocaleString('en')} K`;
   }
 

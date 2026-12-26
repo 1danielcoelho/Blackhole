@@ -9,7 +9,7 @@ Near a black hole the same object can appear many times, so moving vertices arou
 Everything uses units where the speed of light is 1, and so is the horizon's radius without spin. For a hole of about 100,000 suns, that is one light-second and one second. Any other mass would look the same, only faster or slower, so there is no mass slider.
 
 - **Spacetime:** a spinning (Kerr) black hole in Kerr-Schild coordinates, in which things fall through the horizon at a finite moment.
-- **Bending:** the motion of light separates into the radius and a direction, which both follow simple equations (see `physics.js`). They have no trouble at the poles or at the horizon. How far space is dragged around, and the time, are added up along the way. Nothing here is approximated.
+- **Bending:** the motion of light separates into the radius and a direction, which both follow simple equations (see `physics.js`). They have no trouble at the poles or at the horizon. How far space is dragged around, and the time, are added up along the way. The equations are exact, and only solved in finite steps.
 - **Time:** each ray also carries the time at which it was at each place, so things appear where they were when their light left.
 - **Orbits and falls:** calculated on the CPU with the same equations, and read by the shader from a texture. With spin, paths don't stay in a plane, and orbits never repeat, so only the part around now is known. If the spin changes, orbits go on from where they are, and falls start again from where they were released.
 - **Cells:** a 3D texture tells each ray which spheres and lines are near (`cells.js`), so it can skip the rest.

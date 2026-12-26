@@ -145,10 +145,10 @@
         <label><input id="glare" type="checkbox" checked /> Camera glare</label>
         <label>Speed of time <output id="speed-value"></output>
           <input id="speed" type="range" min="0" max="20" step="1" value="5" /></label>
-        <label>Spin of the hole <button type="button" class="why" aria-label="Explain" data-tip="How fast it turns, compared to the most a black hole could. It drags space around with it: the shadow gets lopsided, the disk reaches further in, and whatever falls in keeps circling.">?</button> <output id="spin-value"></output>
-          <input id="spin" type="range" min="0" max="100" step="1" value="0" /></label>
+        <label>Spin <i>a</i> = <i>cJ</i> / <i>GM</i>² <button type="button" class="why" aria-label="Explain" data-tip="Angular momentum J for the mass M, in units where 1 is the limit: any more, and there would be no event horizon. Real black holes can get to about 0.998. The spin drags space around with it.">?</button> <output id="spin-value"></output>
+          <input id="spin" type="range" min="0" max="1" step="0.01" value="0" /></label>
         <label>Disk temperature <button type="button" class="why" aria-label="Explain" data-tip="In the hottest part if the hole doesn't spin. With spin, the inner edge gets closer and much hotter. The disk of a real hole this heavy would have millions of degrees.">?</button> <output id="temperature-value"></output>
-          <input id="temperature" type="range" min="2000" max="20000" step="500" value="4500" /></label>
+          <input id="temperature" type="range" min="2000" max="20000" step="500" value="2000" /></label>
       </details>
     </div>
     <div id="tip" role="tooltip" hidden></div>
