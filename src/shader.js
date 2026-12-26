@@ -449,6 +449,7 @@ uniform float uCrossingClock[${MAX_FALLING}]; // own time then
 uniform uint uWanted; // which spheres to show, one bit each
 uniform int uFalling;
 uniform bool uDilation;
+uniform float uLamp; // brightness of the light on the spheres from the direction of the hole
 uniform float uPageTime; // T since the page was opened, up to whole hours
 uniform highp sampler2D uPaths; // these three are explained in Props
 uniform highp usampler3D uCells;
@@ -523,7 +524,7 @@ vec3 paint(Hit hit, float T, float pixel, vec3 toCamera) {
   // Mostly the light of the disk, plus some from our side so that nothing is ever just black
   float fromHole = max(0.0, 0.3 + 0.7 * dot(n, -normalize(hit.center)));
   float fromUs = max(0.0, dot(n, toCamera));
-  return max(lit(colour, hit.g), 0.0) * (0.15 + 0.8 * fromHole + 0.8 * fromUs);
+  return max(lit(colour, hit.g), 0.0) * (0.15 + 0.8 * uLamp * fromHole + 0.8 * fromUs);
 }
 
 // Things don't really fall in as one solid piece. So the frequency for the last bits can come out
@@ -657,8 +658,8 @@ void crossTrails(Ray from, Ray to, uint near, ivec3 cell, float pixel, inout vec
     float ahead = when - mix(from.T, to.T, at);
     if (ahead * uTrail[i].z < 0.0) continue;
     float line = 1.0 - smoothstep(0.5 * width, 1.5 * width, best);
-    if (uTrail[i].z != 0.0) line *= 1.0 - smoothstep(0.65, 1.0, abs(ahead) / uTrail[i].w);
-    line *= uTrail[i].y * (ahead > 0.0 ? 0.4 : 1.0) * thickness / width;
+    if (uTrail[i].z != 0.0) line *= 1.0 - smoothstep(0.8, 1.0, abs(ahead) / uTrail[i].w);
+    line *= uTrail[i].y * (ahead > 0.0 ? 0.5 : 1.0) * thickness / width;
     colour += clear * line * vec3(0.55, 0.8, 1.0);
     clear *= 1.0 - line;
   }
@@ -789,7 +790,7 @@ void main() {
       colour += clear * max(background(d, pixel), 0.0);
     }
   }
-  result = vec4(min(colour, 2000.0), 1.0);
+  result = vec4(min(colour, 60000.0), 1.0);
 }
 `;
 

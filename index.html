@@ -143,12 +143,12 @@
         <label><input id="skyGrid" type="checkbox" /> Grid on the sky</label>
         <label><input id="horizon" type="checkbox" /> Paint the event horizon <button type="button" class="why" aria-label="Explain" data-tip="The dark area is bigger than the hole itself, as light that passes too close gets caught as well. Turn off the bending of light to see the true size.">?</button></label>
         <label><input id="glare" type="checkbox" checked /> Camera glare</label>
-        <label>Speed of time <output id="speed-value"></output>
+        <label>Simulation speed <button type="button" class="why" aria-label="Explain" data-tip="At 1×, a second here is a real second near a hole of 100,000 suns, whose horizon has a radius of 300,000 km. A hole ten times heavier would look the same, but everything would be ten times bigger and take ten times as long.">?</button> <output id="speed-value"></output>
           <input id="speed" type="range" min="0" max="20" step="1" value="5" /></label>
         <label>Spin <i>a</i> = <i>cJ</i> / <i>GM</i>² <button type="button" class="why" aria-label="Explain" data-tip="Angular momentum J for the mass M, in units where 1 is the limit: any more, and there would be no event horizon. Real black holes can get to about 0.998. The spin drags space around with it.">?</button> <output id="spin-value"></output>
           <input id="spin" type="range" min="0" max="1" step="0.01" value="0" /></label>
-        <label>Disk temperature <button type="button" class="why" aria-label="Explain" data-tip="In the hottest part if the hole doesn't spin. With spin, the inner edge gets closer and much hotter. The disk of a real hole this heavy would have millions of degrees.">?</button> <output id="temperature-value"></output>
-          <input id="temperature" type="range" min="2000" max="20000" step="500" value="2000" /></label>
+        <label>Disk temperature <button type="button" class="why" aria-label="Explain" data-tip="In its hottest part, without spin. The right end is about what it would really be, for a hole of 100,000 suns that swallows gas as fast as it can. Most of that light would be ultraviolet and X-rays, but what is left is still far too bright for the camera.">?</button> <output id="temperature-value"></output>
+          <input id="temperature" type="range" min="3.18" max="5.845" step="0.005" value="3.3" /></label>
       </details>
     </div>
     <div id="tip" role="tooltip" hidden></div>

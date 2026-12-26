@@ -5,7 +5,7 @@
 // into a small texture. Same approach as in Lightspeed, with simpler materials.
 
 export const PER_OCTAVE = 32; // columns per doubling
-export const OCTAVES = 8; // from 2^-8 to 2^8
+export const OCTAVES = 11; // from 2^-11 to 2^11
 const WIDTH = 2 * OCTAVES * PER_OCTAVE + 1;
 export const WHITE = 6500; // K, a black body this hot looks white
 

@@ -57,6 +57,23 @@ test('changing the spin leaves orbiting things about where they were', () => {
   assert.ok(Math.hypot(...place().map((v, i) => v - before[i])) < 0.6);
 });
 
+test('orbits and their lines survive many changes of the spin', () => {
+  const props = new Props();
+  const lengths = props.orbiting.map((o) => o.half);
+  for (let i = 0; i <= 200; i++) props.enter(new Hole(0.9 * Math.abs(Math.sin(i))));
+  props.enter(new Hole());
+  props.orbiting.forEach((o, i) => {
+    assert.ok(Math.abs(o.half - lengths[i]) < 0.5, `${o.half} is not ${lengths[i]}`);
+    // Half a lap to each side is at least one full turn
+    const [a, b] = [-1, 1].map((side) => o.stateAt(side * o.half));
+    const turned = o.steps.filter(({ T }) => T >= a.T && T <= b.T).reduce((sum, s, k, all) => {
+      const p = k && all[k - 1].n;
+      return p ? sum + Math.hypot(...s.n.map((v, c) => v - p[c])) : 0;
+    }, 0);
+    assert.ok(turned > 2 * Math.PI, `only ${turned}`);
+  });
+});
+
 test('a ray is told about all spheres and lines near it', () => {
   const props = new Props();
   props.enter(new Hole(0.95));

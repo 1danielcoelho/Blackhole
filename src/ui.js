@@ -28,7 +28,7 @@ export class UI {
     for (const name of SHOWN) settings.show[name] = $(name).checked;
     settings.speed = $('speed').valueAsNumber;
     settings.spin = Math.min($('spin').valueAsNumber, FASTEST);
-    settings.temperature = $('temperature').valueAsNumber;
+    settings.temperature = Number((10 ** $('temperature').valueAsNumber).toPrecision(2));
     $('speed-value').textContent = settings.speed === 0 ? 'paused' : `${settings.speed}×`;
     $('spin-value').textContent = settings.spin === FASTEST ? `${FASTEST}` : settings.spin.toFixed(2);
     $('temperature-value').textContent = `${settings.temperature.toLocaleString('en')} K`;

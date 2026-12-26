@@ -24,7 +24,7 @@ export const BALLS = ORBITING + MAX_FALLING;
 export const TRAILS = 2 * ORBITING + MAX_FALLING;
 
 // An orbit never ends, so only the part that can be seen around now is known, one sample per
-// second. Light from the other side of the hole can be old, and lines go half a turn each way.
+// second. Light from the other side of the hole can be old, and lines go half a lap each way.
 const BEFORE = 500;
 const CHUNK = 64;
 const OLDEST_LIGHT = 80; // that still matters, before the moment that we see near the hole
@@ -44,7 +44,9 @@ class Orbit {
     if (before) {
       const { n, psi, du, dn, u, tau } = before;
       const [c, s] = [Math.cos(psi), Math.sin(psi)];
-      state = hole.onOrbit(path, 1 / u, [c * n[0] + s * n[2], n[1], c * n[2] - s * n[0]], du < 0, dn[1] > 0);
+      const size = Math.hypot(...n); // it lies between two states, so not exactly 1
+      const now = [c * n[0] + s * n[2], n[1], c * n[2] - s * n[0]].map((v) => v / size);
+      state = hole.onOrbit(path, 1 / u, now, du < 0, dn[1] > 0);
       Object.assign(state, { T: seen, tau });
     } else {
       state = hole.onOrbit(path, this.nearest, [Math.cos(this.node), 0, Math.sin(this.node)], true, true);
@@ -55,12 +57,14 @@ class Orbit {
     this.first = Math.floor(seen) - BEFORE;
     const past = hole.follow(path, state, ({ T }) => T < this.first, -0.04).reverse();
     this.steps = [...past, ...this.onward(state).slice(1)];
-    // How long half a turn takes on average
-    const turns = this.steps.slice(1).reduce((sum, s, i) => {
-      const [p, q] = [this.steps[i], s].map(({ n }) => n);
-      return sum + Math.acos(Math.min(1, p[0] * q[0] + p[1] * q[1] + p[2] * q[2]));
-    }, 0) / (2 * Math.PI);
-    this.half = (this.steps.at(-1).T - this.steps[0].T) / turns / 2;
+    // How long it takes from the closest to the furthest point. Twice that is always at least one
+    // full turn, wherever it starts.
+    const ends = [];
+    this.steps.forEach((s, k) => {
+      const last = this.steps[k - 1];
+      if (last && last.du < 0 !== s.du < 0) ends.push(last.T + ((s.T - last.T) * last.du) / (last.du - s.du));
+    });
+    this.half = ends[1] - ends[0];
   }
 
   onward(state) {

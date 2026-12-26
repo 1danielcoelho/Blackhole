@@ -22,12 +22,12 @@ Everything uses units where the speed of light is 1, and so is the horizon's rad
 
 - Exact, up to rounding: bending, delay, redshift, beaming, clock rates, paths of falling objects.
 - The disk's heat and speed follow the standard thin disk around a spinning hole (Page and Thorne), with some extra heat in the outer parts. It ends at the innermost stable orbit. Its clouds are noise that moves with the gas.
-- Its brightness is a choice: a real one would be millions of degrees hot, and blinding. The camera is set for the chosen temperature, and only partly adapts to the extra heat from spin (`DISK_GAIN` and `ADAPTING` in `view.js`).
+- Its temperature is a choice. The slider ends at 700,000 K, which is what the same model gives for a hole of 100,000 suns that swallows gas as fast as the pressure of its own light allows (Eddington). Spin makes the inner part hotter: about 3 million K at the most. The camera adjusts to the disk up to 7,000 K (`MOST_ADAPTED` in `view.js`), and only partly to the extra heat from spin (`ADAPTING`). Beyond that, everything gets as overexposed as it would.
 - Spin goes up to 99.8%, the most a hole can get by swallowing gas.
 - Things that are dropped get less of a push if they'd miss the hole otherwise.
 - Spheres go on straight for the last second, after their middle has crossed the horizon. That light is always almost black.
 - Spheres are bigger than planets, and don't get torn apart by tides.
-- They are lit partly from our side, or we'd rarely see them.
+- They are lit partly from our side, or we'd rarely see them. The light from the disk's side only gets stronger when the disk is too bright for the camera.
 - The camera's own motion causes no effects: it hovers wherever you put it. A real one couldn't zoom out faster than light.
 - With the bending of light off, rays are straight, and the hole has the size of its horizon.
 

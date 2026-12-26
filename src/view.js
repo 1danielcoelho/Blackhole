@@ -17,6 +17,7 @@ const FIELD_OF_VIEW = 60; // degrees, along the longer side of the screen
 const TRAIL_FADE = [20, 60]; // T after going through the horizon
 const DISK_GAIN = 5; // how bright the hottest part of the disk is without spin
 const ADAPTING = 0.25; // how much the camera adapts if spin makes it hotter: 1 is completely
+const MOST_ADAPTED = 7000; // K. The camera adjusts to disks up to this, hotter ones are too bright.
 const vectors = (count, Type) => Array.from({ length: count }, () => new Type());
 
 export class View {
@@ -71,7 +72,7 @@ export class View {
       uDisk: true, uStars: true, uGrid: false, uSkyGrid: false, uHorizon: false,
       uSpectra: spectra, uClouds: clouds, uLooks: looks, uMilkyWay: milkyWay, uHeat: this.heat,
       uPaths: this.paths, uCells: this.cells, uPieces: this.pieces,
-      uSkyShift: 1, uHottest: 4500, uDiskGain: 1, uSwirl: vectors(SWIRL_LEVELS, Vector2),
+      uSkyShift: 1, uHottest: 4500, uDiskGain: 1, uLamp: 1, uSwirl: vectors(SWIRL_LEVELS, Vector2),
       uSpin: 0, uHorizons: new Vector2(1, 0), uTurned: 0, uInnermost: 3,
       uBall: vectors(BALLS, Vector4), uTrail: vectors(TRAILS, Vector4), uWanted: 0, uFalling: 0, uPageTime: 0,
       uCrossing: vectors(MAX_FALLING, Vector4), uCrossingSpeed: vectors(MAX_FALLING, Vector4),
@@ -183,7 +184,11 @@ export class View {
     set('uHorizon', show.horizon);
     set('uSkyShift', 1 / hole.hoverRate(camera.position()));
     set('uHottest', settings.temperature);
-    set('uDiskGain', this.gain / brightness(settings.temperature)); // as if the exposure were set for it
+    const exposedFor = brightness(Math.min(settings.temperature, MOST_ADAPTED));
+    set('uDiskGain', this.gain / exposedFor);
+    // Things near a disk that is too bright are lit by it too
+    const excess = brightness(settings.temperature) / exposedFor;
+    set('uLamp', show.disk ? 1 + 0.1 * (excess - 1) : 1);
     set('uPageTime', T % 43200);
     set('uTurned', (props.turned + (T - seen) * hole.turning) % (2 * Math.PI));
 
