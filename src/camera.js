@@ -1,7 +1,7 @@
 // A camera that always looks at the black hole. Drag to go around it, wheel or pinch to zoom.
 
 export const NEAREST = 2;
-export const FARTHEST = 60;
+export const FARTHEST = 80;
 const STEEPEST = 1.55; // rad above or below the disk
 
 export class Camera {

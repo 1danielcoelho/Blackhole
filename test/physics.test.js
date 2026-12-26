@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fall, hoverRate, orbitRate } from '../src/physics.js';
+import { fall, heightAbove, hoverRate, lap, orbitSpeed } from '../src/physics.js';
 
 const near = (a, b, tolerance) => assert.ok(Math.abs(a - b) <= tolerance, `${a} is not ${b}`);
 
@@ -19,8 +19,27 @@ test('energy is conserved along a fall that also goes around', () => {
   }
 });
 
-test('clocks near the hole are slower, and moving ones more so', () => {
-  near(hoverRate(4 / 3), 0.5, 1e-12);
-  near(orbitRate(6), Math.sqrt(0.75), 1e-12);
-  assert.ok(orbitRate(5) < hoverRate(5));
+test('clocks near the hole are slower', () => near(hoverRate(4 / 3), 0.5, 1e-12));
+
+test('an almost round orbit has the known period, clock rate and precession', () => {
+  const r = 9;
+  const { end, duration } = lap(r - 0.01, r + 0.01, 100);
+  near(end.angle, (2 * Math.PI) / Math.sqrt(1 - 3 / r), 1e-3);
+  near(end.angle / duration, orbitSpeed(r), 1e-6);
+  near(end.tau / duration, Math.sqrt(1 - 1.5 / r), 1e-5);
+});
+
+test('an orbit stays between its two distances, and ends as it began', () => {
+  const { samples, outline, end } = lap(6, 12, 1000);
+  const distances = samples.map((s) => s.r);
+  near(Math.min(...distances), 6, 1e-4);
+  near(Math.max(...distances), 12, 1e-3);
+  near(end.r, 6, 1e-4);
+  near(outline.at(-1).T, end.T, 1e-6);
+});
+
+test('the distance to the horizon is the sum of what rulers in between measure', () => {
+  let sum = 0;
+  for (let r = 4.0005; r < 20; r += 0.001) sum += 0.001 / hoverRate(r);
+  near(heightAbove(20) - heightAbove(4), sum, 1e-4);
 });

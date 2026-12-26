@@ -1,7 +1,9 @@
 // Compares the shader, running in a real browser, with independent calculations. Then measures
 // its speed. Usage: npm run check (needs Chrome and a GPU)
 
-import { fall, hoverRate, orbitRate } from '../../src/physics.js';
+import { FARTHEST, NEAREST } from '../../src/camera.js';
+import { fall, hoverRate, lookBack } from '../../src/physics.js';
+import { CLOCK, ORBITERS, SAMPLES, lapAt } from '../../src/props.js';
 import { openPage } from './browser.js';
 
 let failures = 0;
@@ -91,7 +93,7 @@ try {
     const f = low > path.crossing.T - 1e-3 ? height : 1 - 1 / expected.r;
     const speed = Math.sqrt(Math.max(path.E ** 2 - (1 - 1 / expected.r), 0));
     const expectedG = f / ((path.E + speed) * hoverRate(distance));
-    if (id !== 104) { report(`falling sphere visible at ${T}`, 1, 0); continue; }
+    if (id !== 100 + ORBITERS.length) { report(`falling sphere visible at ${T}`, 1, 0); continue; }
     seen.g = Math.max(seen.g, Math.abs(Math.log(g / expectedG)));
     seen.tau = Math.max(seen.tau, Math.abs(tau - expected.tau));
     fades.push([T, g]);
@@ -101,25 +103,48 @@ try {
   const [[T1, g1], [T2, g2]] = fades.slice(-2);
   report('rate at which it fades', Math.abs(Math.log(g1 / g2) / (T2 - T1) - 0.5), 0.001, ' per s');
 
-  // --- An orbiting clock seen exactly from the side it doesn't move towards ---
-  const { ORBITERS } = await import('../../src/props.js');
-  const clock = ORBITERS[2];
-  // Its angle when it passes through the plane that the camera at yaw 0 moves in
-  const phase = Math.atan2(-clock.x[0], clock.z[0]);
-  const place = clock.x.map((v, i) => clock.r * (Math.cos(phase) * v + Math.sin(phase) * clock.z[i]));
-  const sign = Math.sign(place[2]);
-  const pixels = await capture({
-    distance: 20, fov: 0.02, width: 4, height: 4, off: ['delay'], show: ['orbiters'],
-    pitch: Math.asin((sign * place[1]) / clock.r), phase: phase + (sign < 0 ? Math.PI : 0),
-  });
-  const g = pixels[4 * 2];
-  report('redshift of an orbiting clock', 100 * Math.abs(g / (orbitRate(clock.r) / hoverRate(20)) - 1), 1, ' %');
+  // --- Zooming must not show an earlier or later moment ---
+  const shown = [];
+  for (const from of [NEAREST + 8, 20, 40, FARTHEST]) {
+    const pixels = await capture({
+      distance: from, fov: 0.02, width: 4, height: 4, T: 30 + lookBack(from, { delay: true, bend: true }),
+      drop: { look: 1, size: 0.01, r: start, up: [0, 0, 1], side: [1, 0, 0], outward: 0, sideways: 0 },
+    });
+    shown.push(pixels[4 * 2 + 1]);
+  }
+  report('time that passes by zooming', Math.max(...shown) - Math.min(...shown), 0.05, ' s');
+
+  // --- The orbiting clock seen from straight above where it is ---
+  const clock = ORBITERS.find((o) => o.look === CLOCK);
+  const worst = { rate: 0, tau: 0 };
+  for (const part of [0, 0.21, 0.5, 0.8, 1.3]) { // of a lap
+    const T = clock.start + (100 + part) * clock.path.duration;
+    const { since, angle, tau } = lapAt(clock, T);
+    const now = clock.path.samples[Math.round((since / clock.path.duration) * (SAMPLES - 1))];
+    const [c, s] = [Math.cos(angle + now.angle), Math.sin(angle + now.angle)];
+    const up = clock.x.map((v, i) => v * c + clock.z[i] * s);
+    const pixels = await capture({
+      distance: 20, fov: 0.02, width: 4, height: 4, off: ['delay', 'bend'], show: ['orbiters'],
+      yaw: Math.atan2(up[0], up[2]), pitch: Math.asin(up[1]), T,
+    });
+    const [g, reads, , id] = pixels.slice(4 * 2);
+    if (id !== 100 + ORBITERS.indexOf(clock)) { report(`orbiting clock visible at ${part}`, 1, 0); continue; }
+    // Light going straight up keeps E = 1 far away, and here has k^r = 1
+    const f = 1 - 1 / now.r;
+    const vr = Math.sign(now.vr) * Math.sqrt(Math.max(clock.path.E ** 2 - f * (1 + (clock.path.L / now.r) ** 2), 0));
+    const expected = f / (clock.path.E - vr) / hoverRate(20);
+    worst.rate = Math.max(worst.rate, Math.abs(g / expected - 1));
+    worst.tau = Math.max(worst.tau, Math.abs(reads - (tau + now.tau) % 43200));
+  }
+  report('redshift of the orbiting clock', 100 * worst.rate, 1, ' %');
+  report('its time', worst.tau, 0.5, ' s');
 
   // --- Speed ---
-  const everything = ['disk', 'stars', 'orbiters', 'glare'];
+  const everything = ['disk', 'stars', 'orbiters', 'trails', 'glare'];
   for (const [name, options] of Object.entries({
     'normal view, 1080p': { distance: 28, pitch: 0.17, width: 1920, height: 1080 },
     'normal view, 4K': { distance: 28, pitch: 0.17, width: 3840, height: 2160 },
+    'from far away, 4K': { distance: FARTHEST, pitch: 0.17, width: 3840, height: 2160 },
     'inside the disk, 4K': { distance: 12, pitch: 0.05, width: 3840, height: 2160 },
     'with 8 falling, 4K': { distance: 28, pitch: 0.17, width: 3840, height: 2160, drops: 8 },
   })) {

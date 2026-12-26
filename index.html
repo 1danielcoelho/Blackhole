@@ -45,12 +45,10 @@
         touch-action: pan-y;
         font-variant-numeric: tabular-nums;
       }
-      #readout { display: flex; gap: 14px; align-items: center; }
-      #readout svg { flex: none; width: 84px; height: 84px; }
-      #readout div { flex: 1; line-height: 1.35; }
-      #distance { font-size: 22px; font-weight: 700; white-space: nowrap; }
-      h2 { margin: 16px 0 0; font-size: inherit; }
+      #distance { font-weight: 700; }
+      h2 { margin: 12px 0 0; font-size: inherit; }
       dl { display: grid; grid-template-columns: 1fr auto; margin: 0; }
+      dl div { display: contents; }
       dd { margin: 0; }
       label { display: block; margin-top: 12px; }
       label:has([type='checkbox']) { margin-top: 4px; }
@@ -59,6 +57,33 @@
       input[type='range'] { display: block; width: 100%; margin: 6px 0 0; }
       input[type='checkbox'] { width: 18px; height: 18px; vertical-align: -3px; }
       summary { margin-top: 12px; cursor: pointer; }
+      #about { float: right; margin: 6px -6px 0 0; padding: 6px; color: inherit; }
+      .why {
+        position: relative;
+        width: 20px;
+        height: 20px;
+        margin-left: 2px;
+        padding: 0;
+        border-radius: 50%;
+        font-size: 13px;
+        line-height: 1;
+        vertical-align: 1px;
+        cursor: help;
+      }
+      .why::after { content: ''; position: absolute; inset: -5px; } /* easier to tap */
+      #tip {
+        position: fixed;
+        box-sizing: border-box;
+        width: max-content;
+        max-width: min(320px, calc(100vw - 16px));
+        padding: 10px 14px;
+        border: 1px solid #fff6;
+        border-radius: 10px;
+        background: #111;
+        font-size: 16px;
+        line-height: 1.4;
+        pointer-events: none;
+      }
       #drop {
         position: fixed;
         left: 50%;
@@ -67,8 +92,8 @@
         gap: 10px;
         transform: translateX(-50%);
       }
+      #drop button { padding: 10px 20px; }
       button {
-        padding: 10px 20px;
         border: 1px solid #fff6;
         border-radius: 10px;
         background: #000a;
@@ -88,43 +113,36 @@
       }
       @media (max-width: 500px) {
         #panel { right: max(12px, env(safe-area-inset-right)); width: auto; }
-        button { padding: 10px 14px; }
+        #drop button { padding: 10px 14px; }
       }
     </style>
   </head>
   <body>
     <canvas id="view"></canvas>
     <div id="panel">
-      <div id="readout">
-        <svg viewBox="-50 -50 100 100" role="img" aria-label="Your clock">
-          <circle r="48" fill="#ebeae0" />
-          <path d="M0-46V-36M0 46V36M46 0H36M-46 0H-36" stroke="#000" stroke-width="4" />
-          <path id="black-hand" d="M0 5V-24" stroke="#000" stroke-width="6" stroke-linecap="round" />
-          <path id="red-hand" d="M0 7V-37" stroke="#d81510" stroke-width="4" stroke-linecap="round" />
-        </svg>
-        <div>You are at<br /><span id="distance"></span></div>
-      </div>
-      <h2>How fast clocks run</h2>
+      <div><span id="distance"></span> to event horizon</div>
+      <h2>How fast clocks run <button type="button" class="why" aria-label="Explain" data-tip="Compared to a clock far away from the black hole. Gravity slows clocks down, and so does moving fast.">?</button></h2>
       <dl>
-        <dt>Yours</dt><dd id="yours"></dd>
-        <dt>Outer clock</dt><dd id="outer"></dd>
-        <dt>Inner clock</dt><dd id="inner"></dd>
+        <dt>Yours <button type="button" class="why" aria-label="Explain" data-tip="You hover in place, so only gravity slows down your clock. Zoom in to feel more of it.">?</button></dt><dd id="yours"></dd>
+        <div id="orbiting-row"><dt>Orbiting clock <button type="button" class="why" aria-label="Explain" data-tip="The clock that goes around the hole. It is slowest where its orbit gets closest, as gravity is stronger there and it moves faster. Its red hand takes a minute.">?</button></dt><dd id="orbiting"></dd></div>
       </dl>
+      <a id="about" href="https://1danielcoelho.github.io/lightspeed/" target="_blank" rel="noopener">What's this?</a>
       <details id="options">
         <summary>Options</summary>
         <h2>Effects</h2>
-        <label><input id="bend" type="checkbox" checked /> Bending of light</label>
-        <label><input id="delay" type="checkbox" checked /> Light travel delay</label>
-        <label><input id="dilation" type="checkbox" checked /> Time dilation</label>
-        <label><input id="shift" type="checkbox" checked /> Redshift and blueshift (color)</label>
-        <label><input id="beaming" type="checkbox" checked /> Beaming (brightness)</label>
+        <label><input id="bend" type="checkbox" checked /> Bending of light <button type="button" class="why" aria-label="Explain" data-tip="Light curves near the hole. That is why you can see the far side of the disk above and below it.">?</button></label>
+        <label><input id="delay" type="checkbox" checked /> Light travel delay <button type="button" class="why" aria-label="Explain" data-tip="You see everything where it was when its light left. From the other side of the hole, that is longer ago.">?</button></label>
+        <label><input id="dilation" type="checkbox" checked /> Time dilation <button type="button" class="why" aria-label="Explain" data-tip="Clocks close to the hole run slower. This includes yours: the closer you get, the faster everything far from the hole goes.">?</button></label>
+        <label><input id="shift" type="checkbox" checked /> Redshift and blueshift (color) <button type="button" class="why" aria-label="Explain" data-tip="Light turns redder as it climbs away from the hole, or if its source moves away from you. It turns bluer if the source moves towards you.">?</button></label>
+        <label><input id="beaming" type="checkbox" checked /> Beaming (brightness) <button type="button" class="why" aria-label="Explain" data-tip="Things look brighter when they move towards you, and dimmer when they move away or are deep down. This is why one side of the disk is brighter.">?</button></label>
         <h2>Show</h2>
         <label><input id="disk" type="checkbox" checked /> Accretion disk</label>
         <label><input id="stars" type="checkbox" checked /> Stars</label>
-        <label><input id="orbiters" type="checkbox" checked /> Clocks and planets in orbit</label>
+        <label><input id="orbiters" type="checkbox" checked /> Clock and planet in orbit</label>
+        <label><input id="trails" type="checkbox" checked /> Orbits and trajectories <button type="button" class="why" aria-label="Explain" data-tip="Bright where something has been, dim where it is going. Orbits this close to a black hole are not closed ellipses: each lap ends up turned a bit further.">?</button></label>
         <label><input id="grid" type="checkbox" /> Grid around the hole</label>
         <label><input id="skyGrid" type="checkbox" /> Grid on the sky</label>
-        <label><input id="horizon" type="checkbox" /> Paint the event horizon</label>
+        <label><input id="horizon" type="checkbox" /> Paint the event horizon <button type="button" class="why" aria-label="Explain" data-tip="The dark area is bigger than the hole itself, as light that passes too close gets caught as well. Turn off the bending of light to see the true size.">?</button></label>
         <label><input id="glare" type="checkbox" checked /> Camera glare</label>
         <label>Speed of time <output id="speed-value"></output>
           <input id="speed" type="range" min="0" max="20" step="1" value="5" /></label>
@@ -132,12 +150,9 @@
           <input id="spin" type="range" min="0" max="1" step="0.01" value="0" disabled /></label>
         <label>Disk temperature <output id="temperature-value"></output>
           <input id="temperature" type="range" min="2000" max="20000" step="500" value="4500" /></label>
-        <label>Brightness <output id="exposure-value"></output>
-          <input id="exposure" type="range" min="-8" max="8" step="0.5" value="0" /></label>
-        <label>Field of view <output id="fov-value"></output>
-          <input id="fov" type="range" min="20" max="130" step="1" value="60" /></label>
       </details>
     </div>
+    <div id="tip" role="tooltip" hidden></div>
     <div id="drop">
       <button id="drop-ball">Drop a ball</button>
       <button id="drop-clock">Drop a clock</button>

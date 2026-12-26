@@ -1,5 +1,5 @@
 import { Camera, control } from './camera.js';
-import { hoverRate, timeOffset } from './physics.js';
+import { hoverRate, lookBack } from './physics.js';
 import { CLOCK, LOOKS, Props, lightDelay } from './props.js';
 import { UI } from './ui.js';
 import { View } from './view.js';
@@ -8,13 +8,13 @@ const canvas = document.getElementById('view');
 const phone = matchMedia('(pointer: coarse)').matches;
 const camera = new Camera();
 const view = new View(canvas, { fineness: phone ? 1.6 : 1 });
-const ui = new UI((settings) => view.resize(settings.fov));
+const ui = new UI();
+view.resize();
 addEventListener('resize', () => view.resize());
 control(canvas, camera);
 
 const props = new Props();
-let far = 0; // what a clock far away from the hole says
-let own = 0; // what a clock at the camera says
+let seen = 0; // T at which the light we see now passed near the hole
 
 // --- Dropping things ------------------------------------------------------------------------
 
@@ -37,15 +37,16 @@ function advance(dt) {
   const { effects, speed } = ui.settings;
   camera.update(dt);
   // Time passes at the normal pace for us. Deep down, that means the rest of the world hurries.
-  own += dt * speed;
-  far += (dt * speed) / (effects.dilation ? hoverRate(camera.distance) : 1);
-  props.update(far + timeOffset(camera.distance));
+  seen += (dt * speed) / (effects.dilation ? hoverRate(camera.distance) : 1);
+  // Light takes longer to get further out, so the camera has to be at a later time there. Else
+  // zooming out would show older light, and everything would seem to run backwards.
+  props.T = seen + lookBack(camera.distance, effects);
 }
 
 function draw() {
-  view.setScene(camera, props, props.T, far, ui.settings);
+  view.setScene(camera, props, props.T, ui.settings);
   view.draw(ui.settings);
-  ui.updateHud(camera.distance, own);
+  ui.updateHud(camera.distance, seen);
 }
 
 let last = performance.now();

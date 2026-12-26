@@ -310,56 +310,54 @@ void crossDisk(Ray from, Ray to, float dl, float start, inout vec3 colour, inout
 
 // --- Spheres -------------------------------------------------------------------------------
 const spheres = /* glsl */ `
-uniform vec4 uBall[${BALLS}]; // look, radius, reach, own time now (orbiting) or age (falling)
-uniform vec4 uOrbitX[${ORBITERS.length}]; // one axis of the orbit's plane, angle now
-uniform vec4 uOrbitZ[${ORBITERS.length}]; // the other, angular speed
+const int ORBITING = ${ORBITERS.length}; // these come first, then the falling ones
+uniform vec4 uBall[${BALLS}]; // look, radius, farthest distance, own time at the start of its path
+uniform vec4 uStart[${BALLS}]; // direction where its path starts, time since then
+uniform vec4 uAhead[${BALLS}]; // direction in which it goes on from there, duration of the path
+uniform vec3 uPole[${BALLS}]; // at right angles to the two directions above, so to its whole path
+uniform vec4 uLap[${BALLS}]; // angle and own time covered by its path, angle at the start, closest distance
 uniform vec4 uCrossing[${MAX_FALLING}]; // where it goes through the horizon, and when
 uniform vec4 uCrossingSpeed[${MAX_FALLING}]; // per T, and own time per T
-uniform vec2 uFall[${MAX_FALLING}]; // duration, own time at the horizon
 uniform int uOrbiting;
 uniform int uFalling;
 uniform bool uDilation;
 uniform float uPageTime; // T since the page was opened, up to whole hours
-uniform highp sampler2D uPaths;
+uniform highp sampler2D uPaths; // see Props
 uniform mediump sampler2DArray uLooks;
 
 struct Ball { vec3 x; vec3 velocity; float rate; float tau; };
 
-// Where something that was dropped is, some time after its release
-bool fallingAt(int slot, float age, bool full, inout Ball ball) {
-  float column = age / uFall[slot].x * ${float(SAMPLES - 1)};
-  bool exists = column >= 0.0 && column < ${float(SAMPLES - 1)};
-  if (exists) {
-    int c = int(column);
-    float s = column - float(c);
-    vec4 p = mix(texelFetch(uPaths, ivec2(c, 2 * slot), 0), texelFetch(uPaths, ivec2(c + 1, 2 * slot), 0), s);
-    ball.x = p.xyz;
-    ball.tau = p.w;
-    if (full) {
-      vec4 v = mix(texelFetch(uPaths, ivec2(c, 2 * slot + 1), 0), texelFetch(uPaths, ivec2(c + 1, 2 * slot + 1), 0), s);
-      ball.velocity = v.xyz;
-      ball.rate = v.w;
-    }
-  }
-  return exists;
+vec3 onPath(int i, int row, float s) { // s from 0 to 1
+  s *= ${float(SAMPLES - 1)};
+  int c = min(int(s), ${SAMPLES - 2});
+  row += 3 * i;
+  return mix(texelFetch(uPaths, ivec2(c, row), 0).xyz, texelFetch(uPaths, ivec2(c + 1, row), 0).xyz, s - float(c));
 }
 
-Ball orbitingAt(int i, float T) {
-  vec4 X = uOrbitX[i], Z = uOrbitZ[i];
-  float angle = X.w + Z.w * T;
-  float r = uBall[i].z;
-  float rate = sqrt(1.0 - 1.5 / r);
-  return Ball(
-    r * (cos(angle) * X.xyz + sin(angle) * Z.xyz), r * Z.w * (cos(angle) * Z.xyz - sin(angle) * X.xyz),
-    rate, uBall[i].w + rate * T
-  );
+// Orbits repeat their path, each time further around. Returns which lap it is in.
+float splitLaps(int i, inout float s) {
+  float laps = i < ORBITING ? floor(s) : 0.0;
+  s -= laps;
+  return laps;
 }
 
 // Where a sphere is at a time. Returns false if it doesn't exist then.
 bool ballAt(int i, float T, bool full, inout Ball ball) {
-  bool exists = true;
-  if (i < ${ORBITERS.length}) ball = orbitingAt(i, T);
-  else exists = fallingAt(i - ${ORBITERS.length}, uBall[i].w + T, full, ball);
+  float s = (uStart[i].w + T) / uAhead[i].w;
+  float laps = splitLaps(i, s);
+  bool exists = s >= 0.0 && s <= 1.0;
+  if (exists) {
+    vec3 p = onPath(i, 0, s);
+    float angle = uLap[i].z + laps * uLap[i].x + p.y;
+    vec3 up = cos(angle) * uStart[i].xyz + sin(angle) * uAhead[i].xyz;
+    ball.x = p.x * up;
+    ball.tau = uBall[i].w + laps * uLap[i].y + p.z;
+    if (full) {
+      vec3 v = onPath(i, 1, s);
+      ball.velocity = v.x * up + p.x * v.y * (cos(angle) * uAhead[i].xyz - sin(angle) * uStart[i].xyz);
+      ball.rate = v.z;
+    }
+  }
   return exists;
 }
 
@@ -388,7 +386,7 @@ vec3 dial(vec2 p, float tau, float blur) {
 
 vec3 paint(Hit hit, float T, float pixel, vec3 toCamera) {
   vec4 ball = uBall[hit.ball];
-  float start = hit.ball < ${ORBITERS.length} ? uPageTime : uBall[hit.ball].w;
+  float start = hit.ball < ORBITING ? uPageTime : uStart[hit.ball].w;
   float tau = uDilation ? hit.tau : start + T;
   vec3 n = hit.normal;
   pixel /= ball.y;
@@ -411,11 +409,12 @@ vec3 paint(Hit hit, float T, float pixel, vec3 toCamera) {
 // The first sphere on a piece of the ray, if any is closer than hit.z
 void findBall(Ray from, Ray to, inout Hit hit) {
   float nearest = min(length(from.x), length(to.x)), farthest = max(length(from.x), length(to.x));
-  for (int i = 0; i < ${ORBITERS.length} + uFalling; i++) {
-    if (i < ${ORBITERS.length} && i >= uOrbiting) continue;
+  for (int i = 0; i < ORBITING + uFalling; i++) {
+    if (i < ORBITING && i >= uOrbiting) continue;
     vec4 info = uBall[i];
-    if (info.y == 0.0 || nearest > info.z + info.y) continue;
-    if (i < ${ORBITERS.length} && farthest < info.z - info.y) continue;
+    if (nearest > info.z + info.y || farthest < uLap[i].w - info.y) continue;
+    float over = dot(from.x, uPole[i]), under = dot(to.x, uPole[i]);
+    if (min(over, under) > info.y || max(over, under) < -info.y) continue; // it never leaves its plane
     Ball a = Ball(vec3(0), vec3(0), 1.0, 0.0), b = a;
     if (!ballAt(i, to.T, false, b)) continue;
     if (!ballAt(i, from.T, false, a)) continue;
@@ -454,13 +453,12 @@ float findFallen(Ray ray, inout Hit hit) {
   vec3 x = normalize(ray.x);
   float height = length(ray.x) - 1.0;
   for (int slot = 0; slot < uFalling; slot++) {
-    vec4 info = uBall[${ORBITERS.length} + slot];
-    if (info.y == 0.0) continue;
+    float radius = uBall[ORBITING + slot].y;
     vec4 where = uCrossing[slot], speed = uCrossingSpeed[slot];
     vec3 u = speed.xyz / speed.w;
     Rider o = rider(where.xyz, u, 1.0 / speed.w);
     vec3 p = measure(o, x - where.xyz), q = measure(o, -speed.xyz);
-    float A = dot(q, q), B = dot(p, q), C = dot(p, p) - info.y * info.y;
+    float A = dot(q, q), B = dot(p, q), C = dot(p, p) - radius * radius;
     float D = B * B - A * C;
     if (D < 0.0) continue;
     float since = (-B + sqrt(D)) / A;
@@ -469,9 +467,68 @@ float findFallen(Ray ray, inout Hit hit) {
     latest = T;
     float up = max(height * exp(0.5 * (T - ray.T)), 1e-30);
     float g = 1.0 / max(frequencyAt(ray, x, up, u, 1.0 / speed.w), 1e-30);
-    hit = Hit(${ORBITERS.length} + slot, 0.0, normalize(p + since * q), g, uFall[slot].y + since * speed.w, where.xyz);
+    hit = Hit(ORBITING + slot, 0.0, normalize(p + since * q), g, uLap[ORBITING + slot].y + since * speed.w, where.xyz);
   }
   return latest;
+}
+`;
+
+// --- Trails --------------------------------------------------------------------------------
+// The paths of the spheres, drawn as thin tubes that glow. A path lies in a plane, and a ray
+// rarely crosses that more than twice, so this costs little.
+const trails = /* glsl */ `
+uniform float uTrail[${BALLS}]; // brightness
+
+// How much of a pixel is covered by the piece of a path that is in the same direction as x
+float tube(int i, vec3 x, vec3 along, float s, float width, out float when) {
+  vec3 p = onPath(i, 2, s); // distance, its change per angle, T
+  when = p.z;
+  float r = length(x);
+  vec3 up = x / r;
+  vec3 onward = normalize(p.y * up + p.x * cross(uPole[i], up));
+  vec3 across = cross(along, onward);
+  float miss = (r - p.x) * abs(dot(up, across)) / max(length(across), 1e-4);
+  return 1.0 - smoothstep(0.5 * width, 1.5 * width, abs(miss));
+}
+
+void crossTrails(Ray from, Ray to, float pixel, inout vec3 colour, inout float clear) {
+  for (int i = 0; i < ORBITING + uFalling; i++) {
+    if (uTrail[i] == 0.0) continue;
+    float a = dot(from.x, uPole[i]), b = dot(to.x, uPole[i]);
+    if (a * b >= 0.0) continue;
+    float z = a / (a - b);
+    vec3 x = mix(from.x, to.x, z);
+    float r = length(x);
+    if (r > uBall[i].z + 1.0 || r < uLap[i].w - 1.0) continue;
+    float T = mix(from.T, to.T, z);
+    vec3 along = normalize(to.x - from.x);
+    float thickness = min(0.025, 3.0 * pixel); // or they'd be in the way up close
+    float width = thickness + 0.5 * pixel;
+    float around = atan(dot(x, uAhead[i].xyz), dot(x, uStart[i].xyz)) - uLap[i].z;
+    float line = 0.0, when;
+    if (i < ORBITING) {
+      // Half a turn behind it and half a turn ahead
+      float s = (uStart[i].w + T) / uAhead[i].w;
+      float laps = splitLaps(i, s);
+      float angle = laps * uLap[i].x + onPath(i, 0, s).y;
+      float ahead = around - angle;
+      ahead -= 6.2831853 * floor(ahead / 6.2831853 + 0.5);
+      s = (angle + ahead) / uLap[i].x;
+      splitLaps(i, s);
+      line = tube(i, x, along, s, width, when);
+      line *= (1.0 - smoothstep(2.0, 3.1, abs(ahead))) * (ahead > 0.0 ? 0.4 : 1.0);
+    } else {
+      // All of it. A path may go around more than once.
+      around -= 6.2831853 * floor(around / 6.2831853);
+      for (; around < uLap[i].x; around += 6.2831853) {
+        float part = tube(i, x, along, around / uLap[i].x, width, when);
+        line = max(line, part * (when > uStart[i].w + T ? 0.4 : 1.0));
+      }
+    }
+    line *= uTrail[i] * thickness / width;
+    colour += clear * line * vec3(0.55, 0.8, 1.0);
+    clear *= 1.0 - line;
+  }
 }
 `;
 
@@ -494,6 +551,7 @@ ${colours}
 ${sky}
 ${disk}
 ${spheres}
+${trails}
 
 // Rings around the hole at every light-second, and 24 spokes
 float planeGrid(vec3 x, float pixel) {
@@ -555,6 +613,7 @@ void main() {
       colour += clear * line * vec3(0.12, 0.5, 0.65);
       clear *= 1.0 - line;
     }
+    crossTrails(ray, end, pixelAngle * (travelled + dl), colour, clear);
     if (uDisk) crossDisk(ray, end, dl * hit.z, start, colour, clear);
     travelled += dl * hit.z;
     if (hit.ball >= 0) {
@@ -624,11 +683,10 @@ void main() {
 export const finishFragment = /* glsl */ `${picture}
 uniform sampler2D uGlare;
 uniform float uGlareShare;
-uniform float uExposure;
 void main() {
   vec2 uv = gl_FragCoord.xy / uSize;
   vec3 c = texture(uInput, uv).rgb;
-  c = mix(c, texture(uGlare, uv).rgb, uGlareShare) * uExposure;
+  c = mix(c, texture(uGlare, uv).rgb, uGlareShare);
   c = 1.0 - exp(-c); // like film: bright things turn white instead of being cut off
   c = mix(12.92 * c, 1.055 * pow(max(c, 1e-6), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
   c += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
