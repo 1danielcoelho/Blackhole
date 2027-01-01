@@ -63,6 +63,12 @@ export function buildClouds() {
 export const LOOK_WIDTH = 512;
 export const LOOK_HEIGHT = 256;
 
+const CRATERS = Array.from({ length: 40 }, (_, i) => {
+  const up = 2 * hash(i, 1, 0) - 1;
+  const angle = 2 * Math.PI * hash(i, 2, 0);
+  const flat = Math.sqrt(1 - up * up);
+  return [flat * Math.cos(angle), up, flat * Math.sin(angle), 0.06 + 0.4 * hash(i, 3, 0) ** 4];
+});
 const blend = (a, b, t) => a.map((v, i) => mix(v, b[i], Math.max(0, Math.min(1, t))));
 const BEACH = [[225, 45, 40], [250, 250, 245], [250, 200, 40], [250, 250, 245], [40, 110, 220], [250, 250, 245]];
 
@@ -88,6 +94,24 @@ const PATTERNS = [
     const ground = blend([24, 66, 140], land, (height - 0.52) * 60);
     const icy = blend(ground, [240, 245, 250], (Math.abs(y) - 0.84 + 0.2 * (height - 0.5)) * 25);
     return blend(icy, [250, 250, 250], (cloud - 0.55) * 7);
+  },
+  // Neptune
+  ([x, y, z], u, v) => {
+    const swirl = fractal(2 * x + 9, 12 * y + 9, 2 * z + 9, 4, 64, 23) - 0.5;
+    const base = blend([46, 88, 190], [110, 160, 235], 0.5 + 0.35 * Math.sin(14 * v + 4 * swirl) + swirl);
+    const spot = Math.hypot((u - 0.6) * 3, (v - 0.6) * 6);
+    return blend([30, 52, 130], base, (spot - 0.25 - 0.1 * swirl) * 12);
+  },
+  // Rock with craters
+  ([x, y, z]) => {
+    const rough = fractal(3 * x + 9, 3 * y + 9, 3 * z + 9, 6, 64, 41);
+    let shade = 0.5 + 1.3 * (rough - 0.5);
+    for (const [cx, cy, cz, size] of CRATERS) {
+      const d = Math.hypot(x - cx, y - cy, z - cz) / size + 0.5 * (rough - 0.5);
+      if (d < 0.85) shade -= 0.3 * (1 - d * d); // darker inside, with a bright rim
+      else if (d < 1.15) shade += 0.25 * (1 - Math.abs(d - 1) / 0.15);
+    }
+    return blend([72, 62, 54], [202, 186, 168], shade);
   },
 ];
 

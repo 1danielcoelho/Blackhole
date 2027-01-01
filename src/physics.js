@@ -1,8 +1,9 @@
-// A black hole that may spin (Kerr), and how things move around it, on the CPU.
+// A black hole that may spin (Kerr), and how things move around it, on the CPU. Around a star,
+// everything is the same down to its surface (exactly if it doesn't turn, and nearly if it does).
 //
-// Units: the speed of light is 1, and so is the horizon's radius if the hole doesn't spin. For
-// the hole shown here, one unit of length is a light-second and one unit of time is a second.
-// The mass is 1/2 in these units. The hole spins around the y axis, and takes z towards x.
+// Units: the speed of light is 1, and so is the horizon's radius if the hole doesn't spin. The
+// mass is 1/2 in these units. See bodies.js for what they are in km and seconds. The hole spins
+// around the y axis, and takes z towards x.
 //
 // Places and times are in Kerr-Schild coordinates: x, y, z and T, which have no trouble at the
 // horizon. In these, the metric is flat space plus f l l, where l = (1, n) and n is a unit
@@ -13,7 +14,6 @@
 // Both then follow simple equations: 1/r moves like on a hill, and n like on a sphere with a
 // slope towards the poles. A third part, psi, is how far the hole drags n around with it.
 
-export const LIGHT_SECOND = 299792.458; // km
 export const FASTEST = 0.998; // spins beyond this can't be reached by swallowing gas
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -25,18 +25,24 @@ const turn = ([x, y, z], angle) => {
 };
 
 export class Hole {
-  /** `spin` is from 0 to 1, the most a black hole could have. */
-  constructor(spin = 0) {
+  /**
+   * `spin` is from 0 to 1, the most a black hole could have. `star` is for something with a
+   * surface: its radius, and the angle per T by which it turns.
+   */
+  constructor(spin = 0, star = null) {
+    this.star = star;
     this.spin = spin;
     this.a = spin / 2;
     const root = Math.sqrt(0.25 - this.a ** 2);
     this.outer = 0.5 + root; // radius of the horizon
     this.inner = 0.5 - root; // and of the one inside of it
-    this.turning = this.a / this.outer; // angle per T by which the horizon turns
+    this.turning = star ? star.turning : this.a / this.outer; // angle per T of the surface or the horizon
+    this.floor = star ? star.radius : this.outer; // nothing can be seen further down
     // The innermost circular orbit that is stable (Bardeen, Press and Teukolsky 1972)
     const p = 1 + Math.cbrt(1 - spin ** 2) * (Math.cbrt(1 + spin) + Math.cbrt(1 - spin));
     const q = Math.sqrt(3 * spin ** 2 + p ** 2);
     this.innermost = 0.5 * (3 + q - Math.sqrt((3 - p) * (3 + p + 2 * q)));
+    if (star) this.innermost = Math.max(this.innermost, 1.01 * star.radius); // where a disk would end
   }
 
   radius(x) {
@@ -58,15 +64,16 @@ export class Hole {
     return Math.sqrt(1 - this.field(x).f);
   }
 
-  /** What a tape measure from someone hovering at x straight down to the horizon would say. */
+  /** What a tape measure from someone hovering at x straight down to the horizon or the surface would say. */
   heightAbove(x) {
     const { r, n } = this.field(x);
     // The square root of the height as the variable gets rid of the infinity at the horizon
     const steps = 200;
-    const h = Math.sqrt(r - this.outer) / steps;
+    const low = Math.sqrt(this.floor - this.outer);
+    const h = (Math.sqrt(r - this.outer) - low) / steps;
     let sum = 0;
     for (let i = 0; i <= steps; i++) {
-      const at = this.outer + (i * h) ** 2;
+      const at = this.outer + (low + i * h) ** 2;
       const value = 2 * Math.sqrt((at * at + (this.a * n[1]) ** 2) / (at - this.inner));
       sum += value * (i === 0 || i === steps ? 1 : i % 2 ? 4 : 2);
     }
@@ -196,7 +203,8 @@ export class Hole {
 
   /**
    * Let something go at x, with a velocity v that someone hovering there would measure.
-   * `steps` are its states until it is past the horizon, or `null` if that takes too long.
+   * `steps` are its states until it is past the horizon or the surface, and `crossing` is that
+   * moment. Returns `null` if that takes too long.
    */
   fall(x, v) {
     const { n, f } = this.field(x);
@@ -204,13 +212,13 @@ export class Hole {
     const gamma = 1 / Math.sqrt(1 - dot(v, v));
     const slowed = add(v, dot(v, n) * (Math.sqrt(1 - f) - 1), n).map((c) => gamma * c);
     const { path, state } = this.launch(x, slowed, E);
-    const end = Math.max(this.inner + 0.3 * (this.outer - this.inner), 0.2);
+    const end = this.star ? 0.99 * this.floor : Math.max(this.inner + 0.3 * (this.outer - this.inner), 0.2);
     const LONGEST = 200;
     const steps = this.follow(path, state, ({ u, T }) => 1 / u < end || T > LONGEST);
     if (1 / steps.at(-1).u >= end) return null;
-    const inside = steps.findIndex(({ u }) => 1 / u < this.outer);
+    const inside = steps.findIndex(({ u }) => 1 / u < this.floor);
     const [p, q] = [steps[inside - 1], steps[inside]];
-    const crossing = between(p, q, (1 / p.u - this.outer) / (1 / p.u - 1 / q.u));
+    const crossing = between(p, q, (1 / p.u - this.floor) / (1 / p.u - 1 / q.u));
     return { path, steps, crossing };
   }
 

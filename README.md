@@ -1,6 +1,6 @@
 # Black hole
 
-Look at a black hole, and drop things into it. See [PLAN.md](PLAN.md) for the physics and what's next.
+Look at a black hole or a neutron star, and drop things into it. See [PLAN.md](PLAN.md) for the physics and what's next.
 
 - Run: `npm start`, then open <http://localhost:8000>. There is no build step and nothing to install.
 - Test: `npm test`

@@ -14,7 +14,7 @@ test('whatever is dropped falls in, in reasonable time', () => {
     for (const height of [0, 0.5, 1]) {
       for (const [heading, r, fast] of [[0, 0, 1], [0.3, 1, 1], [0.7, 0.5, 0.5], [0.9, 1, 0], [0.5, 0, 1]]) {
         const values = [height, 0.4, heading, r, 0.5, fast];
-        const { duration, crossing } = props.drop(0, () => 0, () => values.shift());
+        const { duration, crossing } = props.drop({ look: 0, size: 0.45 }, () => 0, () => values.shift());
         assert.ok(duration < 201, `takes ${duration}`);
         assert.ok(Math.abs(props.hole.radius(crossing.x) - props.hole.outer) < 1e-3);
       }
@@ -86,8 +86,8 @@ test('a ray is told about all spheres and lines near it', () => {
     return x.map((v, i) => v + (d[i] / Math.hypot(...d)) * distance);
   };
   for (let n = 0; n < 3000; n++) {
-    const fall = n % 3 === 2;
-    const i = fall ? ORBITING : n % 3;
+    const fall = n % 4 === 3;
+    const i = fall ? ORBITING : n % ORBITING;
     const size = (fall ? push : props.orbiting[i]).size;
     const row = ROWS * i;
     // Any place that touches it at the times that matter
@@ -110,7 +110,7 @@ test('a ray is told about all spheres and lines near it', () => {
 
 test('the oldest one makes room when there are too many', () => {
   const props = new Props();
-  for (let i = 0; i < MAX_FALLING + 1; i++) props.drop(1, () => 0);
+  for (let i = 0; i < MAX_FALLING + 1; i++) props.drop({ look: 1, size: 0.45 }, () => 0);
   assert.equal(props.falling.length, MAX_FALLING);
   props.clear();
   assert.ok(props.cells.every((v, i) => (i % 2 ? v < 1 << (2 * ORBITING) : v < 1 << ORBITING)));

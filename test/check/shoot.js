@@ -5,7 +5,19 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { openPage } from './browser.js';
 
 const set = (id, value) => `document.getElementById('${id}').${typeof value === 'boolean' ? 'checked' : 'value'} = ${value};`;
+const pick = (body) => `document.getElementById('body').value = '${body}'; document.getElementById('panel').dispatchEvent(new Event('input'));`;
 const SHOTS = {
+  neutron: pick('neutron'),
+  neutronPaint: pick('neutron') + set('horizon', true) + set('orbiters', false),
+  neutronPaintFlat: pick('neutron') + set('horizon', true) + set('orbiters', false) + set('bend', false),
+  neutronSmall: pick('neutron') + set('horizon', true) + set('orbiters', false) + set('radius', 4.7),
+  neutronDisk: pick('neutron') + set('disk', true),
+  neutronHot: pick('neutron') + set('temperature', 6),
+  pulsar: pick('pulsar'),
+  pulsarAbove: pick('pulsar') + 'camera.toPitch = 1.2; camera.toDistance = 40;',
+  pulsarPaint: pick('pulsar') + set('horizon', true) + set('beams', false),
+  magnetar: pick('magnetar'),
+  pulsarReal: pick('pulsar') + set('slow', 0),
   default: '',
   above: 'camera.toPitch = 0.9;',
   edge: 'camera.toPitch = 0.02; camera.toDistance = 14;',
@@ -68,9 +80,10 @@ async function shoot(name) {
   const shot = typeof SHOTS[name] === 'string' ? { setUp: SHOTS[name], after: '', time: 5 } : SHOTS[name];
   const page = await openPage('index.html', 'window.blackhole && blackhole.view.trace.uniforms.uMilkyWay.value.image?.complete');
   try {
-    await page.evaluate(`(() => {
+    await page.evaluate(`(async () => {
       const { camera, props, ui, view, advance, draw } = blackhole;
       view.renderer.setAnimationLoop(null);
+      if (${shot.setUp.includes("'body'")}) await view.prepareStar();
       ${shot.setUp}
       ui.read();
       for (let i = 0; i < 40; i++) advance(0.1);

@@ -3,16 +3,20 @@
 
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { BODIES, build } from '../../src/bodies.js';
 import { FARTHEST, NEAREST } from '../../src/camera.js';
 import { FASTEST, Hole, atTimes } from '../../src/physics.js';
 import { ORBITING, Props } from '../../src/props.js';
-import { arriving, frequency, radius, trace } from '../reference.js';
+import { arriving, frequency, radius, step, trace } from '../reference.js';
 import { openPage } from './browser.js';
 
 const still = new Hole(0);
 const hoverRate = (r) => still.hoverRate([0, 0, r]);
 const SPINS = [0, 0.7, FASTEST];
-const [part, spinToCheck] = process.argv.slice(2);
+const STARS = [ // turns per second, and radius in km
+  [0, 12], [716, 12], [300, 16], [0, 5],
+];
+const [part, toCheck, size] = process.argv.slice(2);
 let failures = 0;
 function report(what, error, limit, unit = '') {
   const ok = error <= limit;
@@ -46,7 +50,7 @@ function follow(r, angle) {
 
 // The reference is slow, so the parts that check accuracy run at the same time
 if (!part || part === 'accuracy') {
-  const parts = [['basics'], ...SPINS.map((spin) => ['spin', spin]), ...[0.5, 0.95].map((spin) => ['frozen', spin])];
+  const parts = [['basics'], ...SPINS.map((spin) => ['spin', spin]), ...[0.5, 0.95].map((spin) => ['frozen', spin]), ...STARS.map((star) => ['star', ...star])];
   const codes = await Promise.all(parts.map((args) => new Promise((done) => {
     spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { stdio: 'inherit' }).on('exit', done);
   })));
@@ -240,6 +244,58 @@ async function checkFrozen(spin) {
   report(`moment ${name}`, most(moments), 0.05, ' s');
 }
 
+async function checkStar(turns, size) {
+  // --- Where on the surface each ray of a few rows ends, and with what frequency ---
+  const star = { body: 'pulsar', turns, radius: size, spin: 0 };
+  const hole = build(BODIES.pulsar, star);
+  const { radius: surface, turning } = hole.star;
+  const [width, distance, fov] = [200, 14, 50];
+  const errors = { place: [], shift: [] };
+  let wrong = 0;
+  for (const pitch of [0, 0.25, -0.7]) {
+    const camera = [0, distance * Math.sin(pitch), distance * Math.cos(pitch)];
+    const pixels = await capture({ distance, pitch, fov, width, height: width, star });
+    for (let column = 0; column < width; column++) {
+      const [g, nx, ny, kind] = pixels.slice(4 * column, 4 * column + 4);
+      if (kind >= 100 && kind < 200) continue; // something in orbit is in front
+      const tangent = Math.tan((fov * Math.PI) / 360);
+      const [x, y] = [((2 * column + 1) / width - 1) * tangent, tangent / width];
+      const [c, s, l] = [Math.cos(pitch), Math.sin(pitch), Math.hypot(x, y, 1)];
+      const light = arriving(camera, [x / l, (y * c - s) / l, (-y * s - c) / l], hole.a);
+      let before;
+      const last = trace(light, hole.a, (next, light) => {
+        before = light;
+        return radius(next.x, hole.a) < surface || Math.hypot(...next.x) > 100;
+      });
+      const lands = radius(last.x, hole.a) < surface;
+      if (lands !== (kind === 200)) { wrong++; continue; }
+      if (!lands) continue;
+      let [low, high] = [0, -0.02 * distance]; // find exactly where it lands
+      for (let i = 0; i < 40; i++) {
+        const middle = (low + high) / 2;
+        if (radius(step(before, middle, hole.a).x, hole.a) > surface) low = middle;
+        else high = middle;
+      }
+      const end = step(before, low, hole.a);
+      const s2 = surface ** 2 + hole.a ** 2;
+      const n = [(surface * end.x[0] - hole.a * end.x[2]) / s2, end.x[1] / surface, (surface * end.x[2] + hole.a * end.x[0]) / s2];
+      errors.place.push(Math.hypot(n[0] - nx, n[1] - ny));
+      // The surface goes around the y axis
+      const v = [turning * end.x[2], 0, -turning * end.x[0]];
+      const f = surface ** 3 / (surface ** 4 + hole.a ** 2 * end.x[1] ** 2);
+      const along = 1 + n[0] * v[0] + n[2] * v[2];
+      const rate = 1 / Math.sqrt(1 - v[0] ** 2 - v[2] ** 2 - f * along ** 2);
+      errors.shift.push(Math.abs(g * frequency(end, rate, v.map((c) => c * rate), hole.a) - 1));
+    }
+  }
+  const name = `a star of ${size} km with ${turns} turns per second`;
+  report(`outline of ${name}`, wrong, 2, ' pixels');
+  // Near the outline, everything changes a lot within a pixel
+  const most = (list) => list.sort((a, b) => a - b)[Math.floor(0.97 * list.length)] ?? 1e9;
+  report(`places on ${errors.place.length} pixels of ${name}`, most(errors.place), 0.01, ' rad');
+  report(`frequency on ${name}`, 100 * most(errors.shift), 0.5, ' %');
+}
+
 async function measureSpeed() {
   // --- Speed ---
   const everything = ['disk', 'stars', 'orbiters', 'trails', 'glare'];
@@ -251,6 +307,8 @@ async function measureSpeed() {
     'with 8 falling, 4K': { distance: 28, pitch: 0.17, width: 3840, height: 2160, drops: 8 },
     'with 8 falling and spin, 4K': { distance: 28, pitch: 0.17, width: 3840, height: 2160, drops: 8, spin: 0.95 },
     'fastest spin, close, 4K': { distance: 8, pitch: 0.17, width: 3840, height: 2160, spin: FASTEST },
+    'neutron star, 4K': { distance: 19, pitch: 0.17, width: 3840, height: 2160, star: { body: 'neutron', turns: 1, radius: 12 }, show: ['stars', 'orbiters', 'trails', 'glare'] },
+    'pulsar with everything, 4K': { distance: 19, pitch: 0.17, width: 3840, height: 2160, drops: 8, star: { body: 'pulsar', turns: 716, radius: 12 }, show: [...everything, 'field', 'beams'] },
   })) {
     const time = await evaluate(`measure(${JSON.stringify({ fov: 60, show: everything, ...options })})`);
     console.log(`     ${name}: ${time.toFixed(1)} ms per frame`);
@@ -259,8 +317,9 @@ async function measureSpeed() {
 
 try {
   if (part === 'basics') await checkBasics();
-  else if (part === 'spin') await checkSpin(Number(spinToCheck));
-  else if (part === 'frozen') await checkFrozen(Number(spinToCheck));
+  else if (part === 'spin') await checkSpin(Number(toCheck));
+  else if (part === 'frozen') await checkFrozen(Number(toCheck));
+  else if (part === 'star') await checkStar(Number(toCheck), Number(size));
   else await measureSpeed();
   if (messages.length) console.log(messages.join('\n').slice(0, 2000));
 } finally {

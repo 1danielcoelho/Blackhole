@@ -1,8 +1,10 @@
 // All GLSL lives here. The black hole is drawn by following one light ray per pixel backwards
-// in time, from the camera through curved spacetime to whatever sent the light.
+// in time, from the camera through curved spacetime to whatever sent the light. With STAR
+// defined, there is a star in the center instead.
 //
 // Units, coordinates and equations are those of physics.js. In uniforms, T counts from now.
 
+import { COLLAPSE_SAMPLES } from './bodies.js';
 import { CELLS, FAR, NEAR } from './cells.js';
 import { BALLS, MAX_FALLING, ORBITING, ROWS, SAMPLES, TRAILS } from './props.js';
 import { OCTAVES, PER_OCTAVE } from './spectrum.js';
@@ -623,10 +625,142 @@ float findFallen(Ray ray, inout Hit hit) {
 }
 `;
 
+// --- Star ----------------------------------------------------------------------------------
+const star = /* glsl */ `
+uniform vec4 uStar; // radius, time when it began to collapse, time between uRadii, time when it was past its horizon
+uniform float uRadii[${COLLAPSE_SAMPLES}]; // while it collapses
+uniform vec3 uMagnet; // direction of a magnetic pole, turning along
+uniform float uStarGain;
+uniform float uBlur; // angle by which it turns in one frame, if that is a lot
+uniform bool uField;
+uniform vec4 uShells; // how far out the magnetic field lines go
+uniform float uBeams; // brightness
+
+float starRadius(float T) {
+  float s = (T - uStar.y) / uStar.z;
+  if (s <= 0.0) return uStar.x;
+  int i = int(min(s, ${float(COLLAPSE_SAMPLES - 2)}));
+  return max(mix(uRadii[i], uRadii[i + 1], s - float(i)), 0.0);
+}
+
+// A direction as seen from the turning star
+vec3 alongStar(vec3 n, float T) { return turn(n, -uTurned - uTurning * T); }
+
+// The patches around the magnetic poles are hottest
+float warmth(vec3 n) {
+  vec3 q = n * 0.4 + 0.45;
+  vec2 rough = textureLod(uClouds, q, 0.0).rg, fine = textureLod(uClouds, 2.7 * q + 0.3, 0.0).rg;
+  float pole = smoothstep(0.86, 0.985, abs(dot(n, uMagnet)) + 0.06 * (rough.y + fine.x - 1.0));
+  // Veins, where the noise is halfway
+  float vein = 1.0 - smoothstep(0.0, 0.5, abs(fine.y - 0.5));
+  return mix(0.74 + 0.04 * vein * vein + 0.07 * rough.x, 1.0, pole);
+}
+
+// The light of the surface. height is the distance from the horizon, and sink the speed of the surface.
+vec3 surface(Ray ray, float T, float height, float sink) {
+  float r = uHorizons.x + height;
+  vec3 n = uBend ? turn(ray.n, ray.psi) : direction(ray.x, r);
+  vec3 v = sink * n + uTurning * aside(place(r, n));
+  float along = 1.0 + dot(n, v);
+  float rate = inversesqrt(max(1.0 - dot(v, v) - pull(r, n) * along * along, 1e-3));
+  float g = shiftFrom(frequencyAt(ray, height, rate * v, rate));
+#ifdef CHECK
+  return vec3(g, n.xy);
+#endif
+  // How steeply the light leaves. Like on the sun, the edge looks darker.
+  float steep = uBend ? ray.du * r * r / area(r, n) / sqrt(max(1.0 - pull(r, n), 0.02)) * g : -dot(ray.dn, n);
+  float shade = 0.3 + 0.7 * clamp(steep, 0.0, 1.0);
+  float cooler = pow(shade, 0.25);
+
+  vec3 sum = vec3(0);
+  int count = uBlur > 0.05 ? 16 : 1;
+  for (int i = 0; i < count; i++) {
+    vec3 at = alongStar(n, T);
+    if (count > 1) at = turn(at, uBlur * (float(i) + 0.5) / float(count));
+    if (uHorizon) {
+      sum += 2.5 * shade * max(lit(horizonPaint(at), g), 0.0);
+      continue;
+    }
+    sum += uStarGain * max(glow(uHottest * cooler * warmth(at), g), 0.0);
+  }
+  sum /= float(count);
+
+  // Whatever falls on it at half the speed of light leaves a mark. It flashes, and stays warm.
+  for (int i = 0; i < uFalling; i++) {
+    float age = T - uCrossing[i].w;
+    if (age < 0.0 || uCrossing[i].w > uStar.y) continue;
+    float size = uBall[ORBITING + i].y / r;
+    vec3 spot = turn(normalize(uCrossing[i].xyz), uTurning * age);
+    float off = acos(clamp(dot(n, spot), -1.0, 1.0));
+    float wide = size * (1.0 + 1.5 * (1.0 - exp(-0.3 * age)));
+    float wave = exp(-pow((off - 0.25 * age) / (0.5 * size + 0.05 * age), 2.0));
+    float flash = 3.0 * exp(-0.25 * age) * exp(-pow(off / wide, 2.0)) + 0.04 * exp(-0.08 * age) * wave;
+    float warm = 0.5 * exp(-age / 50000.0) * exp(-pow(off / (0.8 * wide), 2.0));
+    sum += uStarGain * (flash * glow(1.6 * uHottest, g) + warm * glow(1.15 * uHottest, g));
+  }
+  return max(sum, 0.0);
+}
+
+// Lines of a magnet, drawn on a few shells that they lie on. They turn with the star.
+void crossField(Ray from, Ray to, float pixel, inout vec3 colour, inout float clear) {
+  float r0 = radius(from.x), r1 = radius(to.x);
+  vec3 p = alongStar(direction(from.x, r0), from.T), q = alongStar(direction(to.x, r1), to.T);
+  float a = dot(p, uMagnet), b = dot(q, uMagnet);
+  float before = (1.0 - a * a) / r0, after = (1.0 - b * b) / r1;
+  vec3 east = normalize(cross(uMagnet, vec3(0.3, 0.1, 1.0))), north = cross(uMagnet, east);
+  for (int i = 0; i < 4; i++) {
+    float shell = 1.0 / uShells[i];
+    if ((before - shell) * (after - shell) >= 0.0) continue;
+    float t = (shell - before) / (after - before);
+    float r = mix(r0, r1, t);
+    vec3 n = normalize(mix(p, q, t));
+    vec3 outward = n - dot(n, uMagnet) * uMagnet;
+    float across = length(outward) * r;
+    // A line is round, so it must not get thinner where we look along the shell that it's on
+    vec3 along = normalize(q * r1 - p * r0), slope = 2.0 * dot(n, uMagnet) * uMagnet + (1.0 - 3.0 * dot(n, uMagnet) * dot(n, uMagnet)) * n;
+    float slant = dot(along, cross(uMagnet, normalize(outward))) / max(abs(dot(along, normalize(slope))), 0.02);
+    const float PER = 12.0 / 6.2831853; // every 30 degrees
+    float miss = abs(fract(atan(dot(n, north), dot(n, east)) * PER + 0.5) - 0.5) / PER * across / sqrt(1.0 + min(slant * slant, 100.0));
+    float thickness = 0.03, width = thickness + 0.5 * pixel;
+    float line = (1.0 - smoothstep(0.5 * width, 1.5 * width, miss)) * thickness / width;
+    line = mix(line, 0.06, smoothstep(0.05, 0.4, uBlur)); // turning too fast to see single lines
+    line *= 0.8 * smoothstep(FAR, 0.6 * FAR, r);
+    colour += clear * line * vec3(0.75, 0.45, 1.6);
+    clear *= 1.0 - 0.7 * line;
+  }
+}
+
+// Two cones of light from the magnetic poles. What we'd see from the side is made up: in empty
+// space, a beam is invisible until it hits you. But they bend like real ones, as their light needs
+// time to get out while the star turns.
+vec3 crossBeams(Ray from, Ray to, float dl, float start) {
+  vec3 sum = vec3(0);
+  float facing = 0.0;
+  for (int i = 0; i < 3; i++) {
+    float z = (float(i) + start) / 3.0;
+    vec3 x = mix(from.x, to.x, z);
+    float r = radius(x);
+    if (r > FAR) continue;
+    vec3 n = direction(x, r);
+    float late = uDelay ? r - uStar.x + (uBend ? 2.0 * log((r - 1.0) / max(uStar.x - 1.0, 0.1)) : 0.0) : 0.0;
+    vec3 at = alongStar(n, mix(from.T, to.T, z) - late);
+    if (uBlur > 0.05) at = turn(at, uBlur * fract(start * 7.0 + 0.618 * float(i) + 3.3 * r));
+    float off = acos(min(abs(dot(at, uMagnet)), 1.0)) / 0.11;
+    if (off > 2.5) continue;
+    float towards = max(dot(normalize(from.x - to.x), n), 0.0);
+    float strength = exp(-off * off) * (1.0 + 60.0 * pow(towards, 60.0)) / (r * r) * smoothstep(FAR, 0.3 * FAR, r);
+    sum += strength * vec3(0.55, 0.75, 1.3);
+  }
+  return uBeams * sum * dl / 3.0;
+}
+`;
+
 // --- Trails --------------------------------------------------------------------------------
 // The paths of the spheres, drawn as thin tubes that glow
 const trails = /* glsl */ `
 uniform vec4 uTrail[${TRAILS}]; // row in uPaths, brightness, side (1 ahead, -1 behind, 0 both), length
+
+uniform float uAhead; // brightness of the parts that are still ahead
 
 // Closest points of from + t * along and a + s * piece, the second only up to its ends
 float missBy(vec3 from, vec3 along, vec3 a, vec3 piece, out float t, out float s) {
@@ -646,7 +780,7 @@ void crossTrails(Ray from, Ray to, uint near, ivec3 cell, float pixel, inout vec
     if ((near >> i & 1u) == 0u || uTrail[i].y == 0.0) continue;
     int row = int(uTrail[i].x);
     float now = uBall[row / ${ROWS}].z;
-    // The texture of pieces has 4 x 3 lines side by side
+    // The texture of pieces has 4 x 4 lines side by side
     uint pieces = texelFetch(uPieces, ivec3(cell.xy + ${CELLS} * ivec2(i & 3, i >> 2), cell.z), 0).r;
     int first = int(pieces >> 16), end = first + int(pieces & 65535u);
     vec4 b = texelFetch(uPaths, ivec2(first, row), 0);
@@ -673,7 +807,7 @@ void crossTrails(Ray from, Ray to, uint near, ivec3 cell, float pixel, inout vec
     if (ahead * uTrail[i].z < 0.0) continue;
     float line = 1.0 - smoothstep(0.5 * width, 1.5 * width, best);
     if (uTrail[i].z != 0.0) line *= 1.0 - smoothstep(0.8, 1.0, abs(ahead) / uTrail[i].w);
-    line *= uTrail[i].y * (ahead > 0.0 ? 0.5 : 1.0) * thickness / width;
+    line *= uTrail[i].y * (ahead > 0.0 ? uAhead : 1.0) * thickness / width;
     colour += clear * line * vec3(0.55, 0.8, 1.0);
     clear *= 1.0 - line;
   }
@@ -693,7 +827,8 @@ uniform float uZoom; // tangent of half the vertical field of view
 uniform float uFineness; // 1 is normal, larger is faster
 uniform bool uGrid;
 uniform bool uHorizon;
-uniform float uTurned; // angle of the horizon now
+uniform float uTurned; // angle of the horizon or the surface now
+uniform float uTurning; // per T
 
 ${spacetime}
 ${colours}
@@ -702,7 +837,16 @@ ${disk}
 ${spheres}
 ${trails}
 
-// Rings around the hole at every light-second, and 24 spokes
+// Something recognizable: a globe with a square every 15 degrees, one half warm and one cold
+vec3 horizonPaint(vec3 n) {
+  vec2 angles = vec2(atan(n.z, n.x), asin(clamp(n.y, -1.0, 1.0))) * 12.0 / 3.14159265;
+  float square = mod(floor(angles.x) + floor(angles.y), 2.0);
+  vec3 colour = n.y > 0.0 ? vec3(0.55, 0.2, 0.06) : vec3(0.06, 0.22, 0.5);
+  float equator = 1.0 - smoothstep(0.1, 0.2, abs(angles.y));
+  return mix(colour * (square > 0.5 ? 0.9 : 0.35), vec3(0.8), equator);
+}
+
+// Rings around the center at every horizon radius, and 24 spokes
 float planeGrid(vec3 x, float pixel) {
   float r = length(x.xz);
   if (r > OUTER + 0.05) return 0.0;
@@ -713,14 +857,9 @@ float planeGrid(vec3 x, float pixel) {
   return max(1.0 - smoothstep(0.5 * width, 1.5 * width, ring), 1.0 - smoothstep(0.5 * width, 1.5 * width, spoke)) * cover;
 }
 
-// Something recognizable: a globe with a square every 15 degrees, one half warm and one cold
-vec3 horizonPaint(vec3 n) {
-  vec2 angles = vec2(atan(n.z, n.x), asin(clamp(n.y, -1.0, 1.0))) * 12.0 / 3.14159265;
-  float square = mod(floor(angles.x) + floor(angles.y), 2.0);
-  vec3 colour = n.y > 0.0 ? vec3(0.55, 0.2, 0.06) : vec3(0.06, 0.22, 0.5);
-  float equator = 1.0 - smoothstep(0.1, 0.2, abs(angles.y));
-  return mix(colour * (square > 0.5 ? 0.9 : 0.35), vec3(0.8), equator);
-}
+#ifdef STAR
+${star}
+#endif
 
 float dither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 
@@ -736,6 +875,11 @@ void main() {
   bool captured = false, escaped = false;
   Hit hit = Hit(-1, 1.0, vec3(0), 1.0, 0.0, vec3(0), vec3(0));
 
+#ifdef STAR
+  float height = -1.0; // above the horizon, if the ray ends at the surface
+  float part = 1.0; // of the next step, if it does
+#endif
+
   for (int i = 0; i < 700; i++) {
     float r = uBend ? 1.0 / ray.u : radius(ray.x);
     if (r < uHorizons.x + CLOSE) { captured = true; break; }
@@ -745,7 +889,21 @@ void main() {
       if (uBend && ray.u < -1.1 * ray.du * ds) { ray = flyAway(ray); escaped = true; break; }
     }
     float dl;
+#ifdef STAR
+    ds *= part;
+#endif
     Ray next = stepRay(ray, ds, dl);
+#ifdef STAR
+    bool landed = part < 1.0;
+    if (!landed && r < FAR) {
+      float below = (uBend ? 1.0 / next.u : radius(next.x)) - starRadius(next.T);
+      if (below <= 0.0) { // go back, and only as far as the surface
+        float above = max(r - starRadius(ray.T), 0.0);
+        part = min(above / (above - below), 0.9999);
+        continue;
+      }
+    }
+#endif
 
     if (r < FAR) {
       ivec3 cell = cellAt(0.5 * (ray.x + next.x));
@@ -772,12 +930,23 @@ void main() {
       }
       if (near.y != 0u) crossTrails(ray, end, near.y, cell, pixelAngle * far, colour, clear);
       if (uDisk) crossDisk(ray, end, dl * hit.z, start, colour, clear);
+#ifdef STAR
+      if (uField) crossField(ray, end, pixelAngle * far, colour, clear);
+      if (uBeams > 0.0) colour += clear * crossBeams(ray, end, dl * hit.z, start);
+#endif
       if (hit.ball >= 0) {
         colour += clear * paint(hit, end.T, pixelAngle * far);
         clear = 0.0;
       }
       if (clear < 0.005) break;
     }
+#ifdef STAR
+    if (landed) {
+      ray = next;
+      height = max((uBend ? 1.0 / ray.u : radius(ray.x)) - uHorizons.x, 1e-4);
+      break;
+    }
+#endif
     travelled += distance(ray.x, next.x);
     ray = next;
   }
@@ -786,6 +955,25 @@ void main() {
   vec3 d = normalize(uBend ? turn(ray.n, ray.psi) : ray.dn);
   float pixel = max(length(dFdx(d)), length(dFdy(d)));
   pixel = clamp(pixel, 0.05 * pixelAngle, 1.0);
+
+#ifdef STAR
+  // A star that collapsed stays at its horizon like everything that fell in, see findFallen
+  if (captured && uBend && uDelay && ray.T > uStar.w && findFallen(ray, hit) < uStar.w) {
+    float since = uStar.w - ray.T;
+    height = max((1.0 / ray.u - uHorizons.x) * exp(0.5 * (uHorizons.x - uHorizons.y) / uHorizons.x * since), 1e-30);
+    ray.psi += uSpin / uHorizons.x * since;
+    ray.T = uStar.w;
+  }
+  if (height > 0.0 && clear > 0.005) {
+    vec3 light = surface(ray, ray.T, height, (starRadius(ray.T + 0.05) - starRadius(ray.T - 0.05)) / 0.1);
+#ifdef CHECK
+    result = vec4(light, 200.0);
+    return;
+#endif
+    colour += clear * light;
+    clear = 0.0;
+  }
+#endif
 
 #ifdef CHECK
   if (captured) {

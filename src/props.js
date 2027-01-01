@@ -1,23 +1,49 @@
 // The spheres: some in orbit, some falling in. Paths are calculated here once, and read by the
 // shader from textures.
 
+import { BODIES } from './bodies.js';
 import { CELLS, visitNear } from './cells.js';
 import { Hole, atTimes } from './physics.js';
 
 export const CLOCK = 0; // any other look is 1 + a layer of the texture from textures.js
-export const LOOKS = 4;
+const [BEACH, CHECKERS, JUPITER, EARTH, NEPTUNE, ROCK] = [1, 2, 3, 4, 5, 6];
+export const LOOKS = 6;
 export const MAX_FALLING = 8;
 export const SAMPLES = 1024; // per path
 export const ROWS = 3; // per path, in `paths`
 const SPACING = 0.05; // between the points of a line, as a fraction of the distance
 const CORNER = 0.995; // or less if it turns more than this, the cosine of about 6 degrees
 
-/** `tilt` is from the plane of the disk, around a horizontal line in the direction `node`. */
-const ORBITS = [
-  { look: CLOCK, size: 0.6, nearest: 6, farthest: 12, tilt: 0.75, node: 5.2, start: -215 },
-  { look: 4, size: 0.9, nearest: 10, farthest: 18, tilt: 0.45, node: 1.2, start: -20 },
+const { hole, neutron } = BODIES;
+const around = ({ km }, radius) => radius / km;
+
+// Planets and moons have their real sizes in km
+const planets = [
+  { look: JUPITER, size: around(hole, 69911) },
+  { look: EARTH, size: around(hole, 6371) },
+  { look: NEPTUNE, size: around(hole, 24622) },
 ];
-export const ORBITING = ORBITS.length;
+const rocks = [
+  { look: ROCK, size: around(neutron, 2) }, // comet 67P
+  { look: ROCK, size: around(neutron, 1.1) },
+  { look: ROCK, size: around(neutron, 2.9) }, // Phaethon
+];
+export const BALLS_TO_DROP = [{ look: BEACH, size: 0.45 }, { look: CHECKERS, size: 0.45 }];
+export const CLOCK_TO_DROP = { look: CLOCK, size: 0.45 };
+export const thingsNear = (body) => (body.star ? rocks : planets);
+
+/** `tilt` is from the plane of the disk, around a horizontal line in the direction `node`. */
+const CLOCK_ORBIT = { look: CLOCK, size: 0.6, nearest: 6, farthest: 12, tilt: 0.75, node: 5.2, start: -215 };
+const orbitsAround = (body) => (body.star ? [
+  CLOCK_ORBIT,
+  { look: ROCK, size: around(neutron, 6.2), nearest: 10, farthest: 17, tilt: 0.45, node: 1.2, start: -20 }, // Deimos
+  { ...rocks[0], nearest: 7.2, farthest: 9, tilt: -0.35, node: 3.4, start: -60 },
+] : [
+  CLOCK_ORBIT,
+  { ...planets[0], nearest: 10, farthest: 18, tilt: 0.45, node: 1.2, start: -20 },
+  { ...planets[1], nearest: 7.2, farthest: 9, tilt: -0.35, node: 3.4, start: -60 },
+]);
+export const ORBITING = 3;
 export const BALLS = ORBITING + MAX_FALLING;
 
 // Lines, in this order: for each orbit the part behind and the part ahead, then the falls
@@ -27,13 +53,13 @@ export const TRAILS = 2 * ORBITING + MAX_FALLING;
 // second. Light from the other side of the hole can be old, and lines go half a lap each way.
 const BEFORE = 500;
 const CHUNK = 64;
+const FASTEST_STEP = 25; // from one frame to the next, about a tenth of an orbit
 const OLDEST_LIGHT = 80; // that still matters, before the moment that we see near the hole
 const NEWEST_LIGHT = 30; // and after
 
 class Orbit {
   constructor(spec) {
     Object.assign(this, spec);
-    this.reach = this.farthest + 1;
   }
 
   /** Continue around another hole, from about where it is. `seen` is T now, near the hole. */
@@ -50,7 +76,7 @@ class Orbit {
       Object.assign(state, { T: seen, tau });
     } else {
       state = hole.onOrbit(path, this.nearest, [Math.cos(this.node), 0, Math.sin(this.node)], true, true);
-      state.T = this.start;
+      state.T = seen + this.start;
     }
     this.hole = hole;
     this.path = path;
@@ -80,6 +106,12 @@ class Orbit {
     return true;
   }
 
+  /** Let time pass without moving on. */
+  hold(time) {
+    this.first += time;
+    for (const state of this.steps) state.T += time;
+  }
+
   stateAt(T) {
     return atTimes(this.steps, [T])[0];
   }
@@ -94,7 +126,7 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
 export class Props {
-  constructor() {
+  constructor(body = BODIES.hole) {
     this.T = 0; // at the camera, in the time coordinate of physics.js
     this.seen = 0; // T at which the light we see now passed near the hole
     this.turned = 0; // angle by which the horizon has turned until then
@@ -107,8 +139,19 @@ export class Props {
     // for each line and cell, which pieces: the first of them * 65536 + how many.
     this.cells = new Uint32Array(2 * CELLS ** 3);
     this.pieces = new Uint32Array(TRAILS * CELLS ** 3);
-    this.orbiting = ORBITS.map((spec) => new Orbit(spec));
-    this.enter(new Hole());
+    this.passed = 0; // T since the last frame
+    this.flowed = 0; // T that passed for the gas of the disk, which also can't be followed if it's too fast
+    this.rushing = false; // things move too far between two frames to follow them
+    this.surround(body, new Hole());
+  }
+
+  /** Start with the things that belong to a body. */
+  surround(body, hole) {
+    this.body = body;
+    this.shrink = null; // if it's a star that collapsed: its `start`, and what `collapse` in bodies.js returns
+    this.orbiting = orbitsAround(body).map((spec) => new Orbit(spec));
+    this.clear();
+    this.enter(hole);
   }
 
   /** Put everything around another hole. What is falling starts again from the same place. */
@@ -121,11 +164,18 @@ export class Props {
     this.falling.forEach((f, slot) => this.storeFall(slot, f));
   }
 
-  update(seen, T) {
-    this.turned = (this.turned + (seen - this.seen) * this.hole.turning) % (2 * Math.PI);
+  /** `dt` is how long that takes for the one who is watching, in seconds. */
+  update(seen, T, dt = 0) {
+    const passed = seen - this.seen;
+    this.turned = (this.turned + passed * this.hole.turning) % (2 * Math.PI);
     this.seen = seen;
     this.T = T;
-    this.orbiting.forEach((o, i) => o.update(seen) && this.storeOrbit(i));
+    this.passed = passed;
+    this.flowed += Math.min(passed, 2);
+    this.rushing = passed > FASTEST_STEP;
+    if (this.rushing) this.orbiting.forEach((o) => o.hold(passed));
+    else this.orbiting.forEach((o, i) => o.update(seen) && this.storeOrbit(i));
+    for (const fall of this.falling) if (seen > fall.start + fall.crossing.T) fall.gone += dt;
   }
 
   storeOrbit(i) {
@@ -157,6 +207,7 @@ export class Props {
     // take big steps in time there.
     const last = hole.whereabouts(path, crossing);
     fall.duration = last.T + 2.5;
+    fall.gone = 0; // for how long, in seconds of the one who is watching
     fall.crossing = last;
     const step = fall.duration / (SAMPLES - 1);
     const known = Math.floor(last.T / step) + 1;
@@ -232,7 +283,7 @@ export class Props {
    * Let go of something at a random place, with a small random push. `delay(position)` is how
    * long its light takes to us: it is released that long ago, so that we see it right away.
    */
-  drop(look, delay, random = Math.random) {
+  drop({ look, size }, delay, random = Math.random) {
     const height = 1.4 * (random() - 0.5); // sine of the angle above the disk
     const around = 2 * Math.PI * random();
     const flat = Math.sqrt(1 - height * height);
@@ -244,7 +295,7 @@ export class Props {
     const outward = 0.1 * (random() - 0.5);
     const sideways = (1.75 * random()) / r;
     return this.release({
-      look, size: 0.45, place: up.map((v) => v * r),
+      look, size, place: up.map((v) => v * r),
       velocity: up.map((v, i) => outward * v + sideways * (east[i] * Math.cos(heading) + north[i] * Math.sin(heading))),
     }, delay);
   }
@@ -253,8 +304,7 @@ export class Props {
   release({ look, size, place, velocity }, delay = () => 0) {
     const { slot } = this;
     this.slot = (slot + 1) % MAX_FALLING;
-    const reach = Math.hypot(...place) + 1; // it never gets further out than this
-    const fall = { look, size, place, velocity, reach, start: this.T - delay(place) };
+    const fall = { look, size, place, velocity, start: this.T - delay(place) };
     this.falling[slot] = fall;
     this.storeFall(slot, fall);
     return fall;

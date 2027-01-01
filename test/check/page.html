@@ -6,6 +6,7 @@
 </script>
 <canvas id="view"></canvas>
 <script type="module">
+  import { BODIES, build } from '../../src/bodies.js';
   import { Camera } from '../../src/camera.js';
   import { Hole } from '../../src/physics.js';
   import { Props } from '../../src/props.js';
@@ -14,7 +15,7 @@
 
   const canvas = document.getElementById('view');
   const only = (names, on) => Object.fromEntries(names.map((name) => [name, on.includes(name)]));
-  const prepare = (view, { distance, yaw = 0, pitch = 0, fov, width, height, off = [], show = [], spin = 0 }) => {
+  const prepare = (view, { distance, yaw = 0, pitch = 0, fov, width, height, off = [], show = [], spin = 0, star }) => {
     const camera = new Camera();
     Object.assign(camera, { yaw, pitch, distance });
     view.fov = fov;
@@ -24,7 +25,8 @@
       temperature: 4500,
     };
     const props = new Props();
-    if (spin) props.enter(new Hole(spin));
+    if (star) props.surround(BODIES[star.body], build(BODIES[star.body], star));
+    else if (spin) props.enter(new Hole(spin));
     return { camera, settings, props };
   };
   const checking = new View(canvas, { check: true });
@@ -32,6 +34,7 @@
   /**
    * Where the rays of the row just above the middle end: see CHECK in shader.js. `drop` is for
    * Props.release at T = 0. `seen` is as in Props, and the time at the camera `ahead` of it.
+   * `star` is a `body`, and its `turns` and `radius` for `build`.
    */
   window.capture = (options) => {
     const { width, height } = options;
@@ -50,7 +53,7 @@
   window.measure = (options, frames = 60) => {
     const view = (window.normal ??= new View(document.createElement('canvas')));
     const { camera, settings, props } = prepare(view, options);
-    for (let i = 0; i < (options.drops ?? 0); i++) props.drop(i % 5, () => 0);
+    for (let i = 0; i < (options.drops ?? 0); i++) props.drop({ look: i % 5, size: 0.45 }, () => 0);
     const pixel = new Uint16Array(4);
     const run = (count) => {
       const start = performance.now();

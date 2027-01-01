@@ -1,6 +1,6 @@
 // A camera that always looks at the black hole. Drag to go around it, wheel or pinch to zoom.
 
-export const NEAREST = 2;
+export const NEAREST = 2; // or a bit above the surface
 export const FARTHEST = 80;
 const STEEPEST = 1.55; // rad above or below the disk
 
@@ -9,6 +9,7 @@ export class Camera {
     this.yaw = this.toYaw = 0.35;
     this.pitch = this.toPitch = 0.17;
     this.distance = this.toDistance = 28;
+    this.nearest = NEAREST;
   }
 
   orbit(dx, dy) {
@@ -17,11 +18,12 @@ export class Camera {
   }
 
   zoom(factor) {
-    this.toDistance = Math.max(NEAREST, Math.min(FARTHEST, this.toDistance * factor));
+    this.toDistance = Math.max(this.nearest, Math.min(FARTHEST, this.toDistance * factor));
   }
 
   /** Glide towards where the user wants to be. */
   update(dt) {
+    this.toDistance = Math.max(this.toDistance, this.nearest);
     const s = 1 - Math.exp(-12 * dt);
     this.yaw += s * (this.toYaw - this.yaw);
     this.pitch += s * (this.toPitch - this.pitch);

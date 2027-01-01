@@ -1,6 +1,7 @@
 // Everything three.js: textures, uniforms and the passes that make up a frame.
 
 import * as THREE from 'three';
+import { COLLAPSE_SAMPLES } from './bodies.js';
 import { CELLS } from './cells.js';
 import { Hole } from './physics.js';
 import { BALLS, LOOKS, MAX_FALLING, ORBITING, ROWS, SAMPLES, TRAILS } from './props.js';
@@ -14,9 +15,12 @@ import { CLOUD_SIZE, LOOK_HEIGHT, LOOK_WIDTH, buildClouds, buildLooks } from './
 const GLARE_LEVELS = 7;
 const GLARE_SHARE = 0.14; // of all light, spread out by the lens
 const FIELD_OF_VIEW = 60; // degrees, along the longer side of the screen
-const TRAIL_FADE = [20, 60]; // T after going through the horizon
+const TRAIL_FADE = [4, 12]; // s of ours after something is gone
 const DISK_GAIN = 5; // how bright the hottest part of the disk is without spin
 const ADAPTING = 0.25; // how much the camera adapts if spin makes it hotter: 1 is completely
+const STAR_GAIN = 10; // how bright the hottest parts of a star are
+const BEAMS = 6;
+const FIELD_SHELLS = [1.5, 2.3, 4, 30]; // how far out magnetic field lines go, in radii of the star
 const MOST_ADAPTED = 7000; // K. The camera adjusts to disks up to this, hotter ones are too bright.
 const vectors = (count, Type) => Array.from({ length: count }, () => new Type());
 
@@ -58,7 +62,7 @@ export class View {
       return Object.assign(texture, { format, type: THREE.UnsignedIntType, internalFormat });
     };
     this.cells = integers(CELLS, CELLS, CELLS, THREE.RGIntegerFormat, 'RG32UI');
-    // The cells of 4 x 3 lines side by side, as a texture can't be very deep
+    // The cells of 4 x 4 lines side by side, as a texture can't be very deep
     this.pieces = integers(4 * CELLS, Math.ceil(TRAILS / 4) * CELLS, CELLS, THREE.RedIntegerFormat, 'R32UI');
     this.pieces.image.data = new Uint32Array(4 * Math.ceil(TRAILS / 4) * CELLS ** 3);
     this.heat = new THREE.DataTexture(new Float32Array(HEAT_SAMPLES), HEAT_SAMPLES, 1, THREE.RedFormat, THREE.FloatType);
@@ -76,14 +80,19 @@ export class View {
       uSpin: 0, uHorizons: new Vector2(1, 0), uTurned: 0, uInnermost: 3,
       uBall: vectors(BALLS, Vector4), uTrail: vectors(TRAILS, Vector4), uWanted: 0, uFalling: 0, uPageTime: 0,
       uCrossing: vectors(MAX_FALLING, Vector4), uCrossingSpeed: vectors(MAX_FALLING, Vector4),
-      uCrossingClock: new Array(MAX_FALLING).fill(0),
+      uCrossingClock: new Array(MAX_FALLING).fill(0), uAhead: 0.5, uTurning: 0,
+      uStar: new Vector4(3, 1e9, 1, 1e9), uRadii: new Float32Array(COLLAPSE_SAMPLES), uMagnet: new Vector3(0, 1, 0),
+      uStarGain: 1, uBlur: 0, uField: false, uShells: new Vector4(), uBeams: 0,
     };
 
     this.quad = new THREE.Mesh(new THREE.BufferGeometry());
     this.quad.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
     this.quad.frustumCulled = false;
     this.camera = new THREE.Camera();
-    this.trace = pass(traceFragment, uniforms, check ? { defines: { CHECK: 1 } } : {});
+    const defines = check ? { CHECK: 1 } : {};
+    this.trace = this.traceHole = pass(traceFragment, uniforms, { defines });
+    this.traceStar = pass(traceFragment, {}, { defines: { ...defines, STAR: 1 } });
+    this.traceStar.uniforms = this.trace.uniforms;
     this.shrink = pass(shrinkFragment, { uInput: null, uTexel: new Vector2(), uSize: new Vector2() });
     this.grow = pass(
       growFragment, { uInput: null, uTexel: new Vector2(), uSize: new Vector2(), uShare: 0.5 },
@@ -97,6 +106,12 @@ export class View {
     const target = (type) => new THREE.WebGLRenderTarget(1, 1, { type, depthBuffer: false });
     this.light = target(check ? THREE.FloatType : THREE.HalfFloatType);
     this.glare = Array.from({ length: GLARE_LEVELS }, () => target(THREE.HalfFloatType));
+  }
+
+  /** Compiling the shader for stars takes seconds, so do it in the background. */
+  async prepareStar() {
+    await this.renderer.compileAsync(new THREE.Mesh(this.quad.geometry, this.traceStar), this.camera);
+    this.starReady = true;
   }
 
   resize() {
@@ -162,6 +177,26 @@ export class View {
     for (const texture of [this.paths, this.cells, this.pieces]) texture.needsUpdate = true;
   }
 
+  setStar({ body: { star, tilt }, shrink, hole, T, passed }, { show }) {
+    this.trace = star ? this.traceStar : this.traceHole;
+    if (!star) return;
+    const { uniforms } = this.trace;
+    const size = hole.star?.radius ?? shrink.from;
+    if (shrink) {
+      const start = shrink.start - T;
+      uniforms.uStar.value.set(size, start, shrink.step, start + shrink.crossing);
+      uniforms.uRadii.value = shrink.radii;
+    } else uniforms.uStar.value.set(size, 1e9, 1, 1e9);
+    uniforms.uMagnet.value.set(Math.sin(tilt), Math.cos(tilt), 0);
+    uniforms.uStarGain.value = STAR_GAIN / this.exposedFor;
+    uniforms.uField.value = show.field && !shrink;
+    uniforms.uBeams.value = show.beams && !shrink ? BEAMS : 0;
+    uniforms.uShells.value.fromArray(FIELD_SHELLS.map((v) => v * size));
+    // What turns too far during one frame gets blurred, as in a real camera
+    const blur = Math.min(Math.abs(hole.turning * passed), 2 * Math.PI);
+    uniforms.uBlur.value = blur > 0.5 ? blur : 0;
+  }
+
   /** The time is that of `props`. */
   setScene(camera, props, settings) {
     const { uniforms } = this.trace;
@@ -184,17 +219,20 @@ export class View {
     set('uHorizon', show.horizon);
     set('uSkyShift', 1 / hole.hoverRate(camera.position()));
     set('uHottest', settings.temperature);
-    const exposedFor = brightness(Math.min(settings.temperature, MOST_ADAPTED));
+    const exposedFor = (this.exposedFor = brightness(Math.min(settings.temperature, MOST_ADAPTED)));
     set('uDiskGain', this.gain / exposedFor);
     // Things near a disk that is too bright are lit by it too
     const excess = brightness(settings.temperature) / exposedFor;
-    set('uLamp', show.disk ? 1 + 0.1 * (excess - 1) : 1);
+    set('uLamp', show.disk || hole.star ? 1 + 0.1 * (excess - 1) : 1);
     set('uPageTime', T % 43200);
+    set('uTurning', hole.turning);
     set('uTurned', (props.turned + (T - seen) * hole.turning) % (2 * Math.PI));
+
+    this.setStar(props, settings);
 
     // Two generations of clouds, half a life apart
     uniforms.uSwirl.value.forEach((ages, level) => {
-      const age = (T * 2 ** level) / SWIRL_TIME;
+      const age = ((props.flowed + T - seen) * 2 ** level) / SWIRL_TIME;
       ages.set(age - Math.floor(age + 0.5), age - Math.floor(age));
       ages.y -= 0.5;
     });
@@ -206,7 +244,9 @@ export class View {
       trail(2 * i, i, show.orbiters ? 1 : 0, -1, o.half);
       trail(2 * i + 1, i, show.orbiters ? 1 : 0, 1, o.half);
     });
-    set('uWanted', show.orbiters ? 2 ** BALLS - 1 : 2 ** BALLS - 2 ** ORBITING);
+    // If they rush around too fast to see, their orbits are all there is
+    set('uAhead', props.rushing ? 1 : 0.5);
+    set('uWanted', show.orbiters && !props.rushing ? 2 ** BALLS - 1 : 2 ** BALLS - 2 ** ORBITING);
     set('uFalling', props.falling.length);
     props.falling.forEach((f, i) => {
       const { x, v, rate, tau, T: when } = f.crossing;
@@ -214,7 +254,7 @@ export class View {
       uniforms.uCrossing.value[i].set(...x, f.start + when - T);
       uniforms.uCrossingSpeed.value[i].set(...v, rate);
       uniforms.uCrossingClock.value[i] = tau;
-      const fade = (seen - f.start - when - TRAIL_FADE[0]) / (TRAIL_FADE[1] - TRAIL_FADE[0]);
+      const fade = (f.gone - TRAIL_FADE[0]) / (TRAIL_FADE[1] - TRAIL_FADE[0]);
       trail(2 * ORBITING + i, ORBITING + i, 1 - Math.max(0, Math.min(1, fade)), 0, 1);
     });
     if (props.changed) {

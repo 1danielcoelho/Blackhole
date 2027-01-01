@@ -1,6 +1,6 @@
-import { Camera, control } from './camera.js';
-import { Hole } from './physics.js';
-import { CLOCK, LOOKS, Props, lightDelay } from './props.js';
+import { build, collapse } from './bodies.js';
+import { Camera, NEAREST, control } from './camera.js';
+import { BALLS_TO_DROP, CLOCK_TO_DROP, Props, lightDelay, thingsNear } from './props.js';
 import { UI } from './ui.js';
 import { View } from './view.js';
 
@@ -18,31 +18,55 @@ const props = new Props();
 // --- Dropping things ------------------------------------------------------------------------
 
 const delay = (from) => (ui.settings.effects.delay ? lightDelay(from, camera.position()) : 0);
-let next = Math.floor(LOOKS * Math.random());
-const dropBall = () => props.drop(1 + (next++ % LOOKS), delay);
-const dropClock = () => props.drop(CLOCK, delay);
+let next = Math.floor(6 * Math.random());
+const drop = (things) => props.drop(things[next++ % things.length], delay);
+const dropBall = () => drop(BALLS_TO_DROP);
+const dropClock = () => drop([CLOCK_TO_DROP]);
+const dropThing = () => drop(thingsNear(ui.settings.body));
 document.getElementById('drop-ball').addEventListener('click', dropBall);
 document.getElementById('drop-clock').addEventListener('click', dropClock);
+document.getElementById('drop-thing').addEventListener('click', dropThing);
 document.getElementById('clear').addEventListener('click', () => props.clear());
 addEventListener('keydown', (e) => {
-  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.matches('select')) return;
   if (e.key === 'b') dropBall();
   if (e.key === 'c') dropClock();
+  if (e.key === 'p') dropThing();
 });
+
+// --- What is in the center --------------------------------------------------------------------
+
+let built = '';
+function rebuild() {
+  const { body, spin, turns, radius } = ui.settings;
+  const wanted = JSON.stringify(body.star ? [radius, turns] : [spin]);
+  if (body === props.body && wanted === built) return;
+  if (body.star && !view.starReady) return; // soon
+  built = wanted;
+  const before = props.hole;
+  const hole = build(body, ui.settings);
+  if (body !== props.body) {
+    props.surround(body, hole);
+    camera.toDistance = body.distance;
+  } else props.enter(hole);
+  if (!body.star || hole.star) props.shrink = null;
+  else if (!props.shrink) props.shrink = { start: props.seen, ...collapse(Math.max(before.star?.radius ?? 0, 1.13)) };
+  camera.nearest = Math.max(NEAREST, 1.15 * hole.floor + 0.3);
+}
 
 // --- Loop -----------------------------------------------------------------------------------
 
 function advance(dt) {
   const { effects, speed } = ui.settings;
+  rebuild();
   camera.update(dt);
-  if (ui.settings.spin !== props.hole.spin) props.enter(new Hole(ui.settings.spin));
   const { hole } = props;
   const place = camera.position();
   // Time passes at the normal pace for us. Deep down, that means the rest of the world hurries.
   const seen = props.seen + (dt * speed) / (effects.dilation ? hole.hoverRate(place) : 1);
   // Light takes longer to get further out, so the camera has to be at a later time there. Else
   // zooming out would show older light, and everything would seem to run backwards.
-  props.update(seen, seen + hole.lookBack(place, effects));
+  props.update(seen, seen + hole.lookBack(place, effects), dt);
 }
 
 function draw() {
@@ -52,6 +76,7 @@ function draw() {
 }
 
 let last = performance.now();
+let frames = 0;
 view.renderer.setAnimationLoop(() => {
   const now = performance.now();
   const elapsed = (now - last) / 1000;
@@ -59,6 +84,7 @@ view.renderer.setAnimationLoop(() => {
   advance(Math.min(elapsed, 0.1)); // nothing leaps ahead after a stall
   view.keepPace(elapsed);
   draw();
+  if (++frames === 10) view.prepareStar();
 });
 
 // For trying things out from the console, and for test/check/shoot.js
