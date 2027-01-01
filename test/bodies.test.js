@@ -3,15 +3,15 @@ import { test } from 'node:test';
 import { BODIES, MOST_COMPACT, build, collapse, spinOfStar } from '../src/bodies.js';
 import { ORBITING, Props } from '../src/props.js';
 
-const settings = { spin: 0, turns: 0.1, radius: 12 };
+const settings = { spin: 0, radius: 12 };
 
 test('a star has a surface where things land', () => {
-  for (const turns of [0.1, 716]) {
+  for (const body of [BODIES.quiet, BODIES.fastest]) {
     const props = new Props();
-    const star = build(BODIES.pulsar, { ...settings, turns });
-    props.surround(BODIES.pulsar, star);
+    const star = build(body, settings);
+    props.surround(body, star);
     const { crossing } = props.drop({ look: 1, size: 0.45 }, () => 0, () => 0.5);
-    assert.ok(Math.abs(star.radius(crossing.x) - 12 / BODIES.pulsar.km) < 1e-3);
+    assert.ok(Math.abs(star.radius(crossing.x) - 12 / body.km) < 1e-3);
     assert.ok(props.paths.every(Number.isFinite));
   }
 });
@@ -19,14 +19,14 @@ test('a star has a surface where things land', () => {
 test('the spin of a star is realistic', () => {
   assert.equal(spinOfStar(2.9, 0), 0);
   // Models of the fastest pulsar give about 0.3, if it has 1.4 times the mass of the sun
-  const { a } = build(BODIES.pulsar, { ...settings, turns: 716 });
+  const { a } = build(BODIES.fastest, settings);
   assert.ok(2 * a > 0.25 && 2 * a < 0.4, `${2 * a}`);
 });
 
 test('a star that is too small becomes a black hole', () => {
-  const edge = MOST_COMPACT * BODIES.neutron.km;
-  assert.ok(build(BODIES.neutron, { ...settings, radius: edge + 0.01 }).star);
-  assert.equal(build(BODIES.neutron, { ...settings, radius: edge - 0.01 }).star, null);
+  const edge = MOST_COMPACT * BODIES.quiet.km;
+  assert.ok(build(BODIES.quiet, { ...settings, radius: edge + 0.01 }).star);
+  assert.equal(build(BODIES.quiet, { ...settings, radius: edge - 0.01 }).star, null);
   const { radii, step, crossing } = collapse(1.13);
   assert.ok(Math.abs(radii[0] - 1.13) < 1e-6);
   radii.forEach((r, i) => {

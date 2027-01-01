@@ -5,43 +5,39 @@ import { BODIES } from './bodies.js';
 import { CELLS, visitNear } from './cells.js';
 import { Hole, atTimes } from './physics.js';
 
-export const CLOCK = 0; // any other look is 1 + a layer of the texture from textures.js
-const [BEACH, CHECKERS, JUPITER, EARTH, NEPTUNE, ROCK] = [1, 2, 3, 4, 5, 6];
-export const LOOKS = 6;
+// Looks. From JUPITER on, these are the layers of the texture from sky.js.
+export const CLOCK = 0;
+export const BALL = 1;
+const [JUPITER, EARTH, NEPTUNE, PHOBOS] = [2, 3, 4, 5];
 export const MAX_FALLING = 8;
 export const SAMPLES = 1024; // per path
 export const ROWS = 3; // per path, in `paths`
 const SPACING = 0.05; // between the points of a line, as a fraction of the distance
 const CORNER = 0.995; // or less if it turns more than this, the cosine of about 6 degrees
 
-const { hole, neutron } = BODIES;
+const { hole, quiet } = BODIES;
 const around = ({ km }, radius) => radius / km;
 
 // Planets and moons have their real sizes in km
-const planets = [
-  { look: JUPITER, size: around(hole, 69911) },
-  { look: EARTH, size: around(hole, 6371) },
-  { look: NEPTUNE, size: around(hole, 24622) },
-];
-const rocks = [
-  { look: ROCK, size: around(neutron, 2) }, // comet 67P
-  { look: ROCK, size: around(neutron, 1.1) },
-  { look: ROCK, size: around(neutron, 2.9) }, // Phaethon
-];
-export const BALLS_TO_DROP = [{ look: BEACH, size: 0.45 }, { look: CHECKERS, size: 0.45 }];
+const jupiter = { look: JUPITER, size: around(hole, 69911) };
+const earth = { look: EARTH, size: around(hole, 6371) };
+const phobos = { look: PHOBOS, size: around(quiet, 11.1) };
+const asteroid = { look: PHOBOS, size: around(quiet, 3) };
+const planets = [jupiter, { look: NEPTUNE, size: around(hole, 24622) }, earth];
+export const BALL_TO_DROP = { look: BALL, size: 0.45 };
 export const CLOCK_TO_DROP = { look: CLOCK, size: 0.45 };
-export const thingsNear = (body) => (body.star ? rocks : planets);
+export const thingsNear = (body) => (body.star ? [phobos, asteroid] : planets);
 
 /** `tilt` is from the plane of the disk, around a horizontal line in the direction `node`. */
 const CLOCK_ORBIT = { look: CLOCK, size: 0.6, nearest: 6, farthest: 12, tilt: 0.75, node: 5.2, start: -215 };
 const orbitsAround = (body) => (body.star ? [
+  { ...phobos, nearest: 9, farthest: 10.5, tilt: 0.3, node: 1.2, start: -120 },
+  { ...asteroid, nearest: 4.8, farthest: 5.5, tilt: -0.35, node: 3.4, start: -60 },
   CLOCK_ORBIT,
-  { look: ROCK, size: around(neutron, 6.2), nearest: 10, farthest: 17, tilt: 0.45, node: 1.2, start: -20 }, // Deimos
-  { ...rocks[0], nearest: 7.2, farthest: 9, tilt: -0.35, node: 3.4, start: -60 },
 ] : [
+  { ...jupiter, nearest: 10, farthest: 18, tilt: 0.45, node: 1.2, start: -40 },
+  { ...earth, nearest: 15, farthest: 17, tilt: -0.3, node: 3.4, start: -210 },
   CLOCK_ORBIT,
-  { ...planets[0], nearest: 10, farthest: 18, tilt: 0.45, node: 1.2, start: -20 },
-  { ...planets[1], nearest: 7.2, farthest: 9, tilt: -0.35, node: 3.4, start: -60 },
 ]);
 export const ORBITING = 3;
 export const BALLS = ORBITING + MAX_FALLING;
@@ -140,6 +136,7 @@ export class Props {
     this.cells = new Uint32Array(2 * CELLS ** 3);
     this.pieces = new Uint32Array(TRAILS * CELLS ** 3);
     this.passed = 0; // T since the last frame
+    this.watched = 0; // seconds of ours since the start
     this.flowed = 0; // T that passed for the gas of the disk, which also can't be followed if it's too fast
     this.rushing = false; // things move too far between two frames to follow them
     this.surround(body, new Hole());
@@ -171,6 +168,7 @@ export class Props {
     this.seen = seen;
     this.T = T;
     this.passed = passed;
+    this.watched += dt;
     this.flowed += Math.min(passed, 2);
     this.rushing = passed > FASTEST_STEP;
     if (this.rushing) this.orbiting.forEach((o) => o.hold(passed));
@@ -282,10 +280,12 @@ export class Props {
   /**
    * Let go of something at a random place, with a small random push. `delay(position)` is how
    * long its light takes to us: it is released that long ago, so that we see it right away.
+   * Nothing big starts on the side of `viewer`, or it would block the view.
    */
-  drop({ look, size }, delay, random = Math.random) {
+  drop({ look, size }, delay, random = Math.random, viewer = null) {
     const height = 1.4 * (random() - 0.5); // sine of the angle above the disk
-    const around = 2 * Math.PI * random();
+    let around = 2 * Math.PI * random();
+    if (viewer && size > 0.8) around = Math.atan2(viewer[2], viewer[0]) + Math.PI + 0.65 * (around - Math.PI);
     const flat = Math.sqrt(1 - height * height);
     const up = [flat * Math.cos(around), height, flat * Math.sin(around)];
     const east = [-Math.sin(around), 0, Math.cos(around)];

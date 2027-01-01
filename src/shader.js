@@ -5,10 +5,11 @@
 // Units, coordinates and equations are those of physics.js. In uniforms, T counts from now.
 
 import { COLLAPSE_SAMPLES } from './bodies.js';
-import { CELLS, FAR, NEAR } from './cells.js';
+import { CELLS, FAR, NEAR, SKY_CELLS } from './cells.js';
 import { BALLS, MAX_FALLING, ORBITING, ROWS, SAMPLES, TRAILS } from './props.js';
 import { OCTAVES, PER_OCTAVE } from './spectrum.js';
 
+export const SHELLS = 7; // of the magnetic field that are drawn
 const GONE = 1.4; // T after the middle of a sphere went through the horizon
 
 export const DISK_OUTER = 14;
@@ -16,6 +17,15 @@ export const SWIRL_TIME = 60; // how long a pattern in the gas lasts, where it i
 export const SWIRL_LEVELS = 4; // each of these halves that
 export const HEAT_SAMPLES = 256;
 const float = (x) => (Number.isInteger(x) ? `${x}.0` : `${x}`);
+const vec3 = (v) => `vec3(${v.map(float).join(', ')})`;
+
+// Directions of things in the sky
+const normalize = (v) => v.map((c) => c / Math.hypot(...v));
+const SUN = normalize([-0.62, 0.42, 0.72]);
+const GALAXY_POLE = normalize([0.42, 0.85, 0.32]);
+const towards = [-0.55, 0.1, 0.75];
+const off = towards.reduce((sum, c, i) => sum + c * GALAXY_POLE[i], 0);
+const GALAXY_CENTRE = normalize(towards.map((c, i) => c - off * GALAXY_POLE[i])); // must be at a right angle
 
 export const fullscreenVertex = /* glsl */ `
 in vec3 position;
@@ -274,18 +284,15 @@ vec3 lit(vec3 colour, float g) {
 // --- Sky -----------------------------------------------------------------------------------
 const sky = /* glsl */ `
 uniform sampler2D uMilkyWay;
+uniform highp sampler2D uStarList; // see sky.js
+uniform highp sampler2D uStarCells;
 uniform float uSkyShift; // how much bluer light gets on its way down to the camera
 uniform bool uSkyGrid;
 uniform bool uStars;
 
-uvec3 scramble(uvec3 v) { // pcg3d
-  v = v * 1664525u + 1013904223u;
-  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-  v ^= v >> 16u;
-  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-  return v;
-}
-vec3 random3(ivec3 p) { return vec3(scramble(uvec3(p + 1000)) >> 8u) / 16777216.0; }
+// A star like the sun, a few times further away than ours. It's what lights up everything that
+// is not close to something hot.
+const vec3 SUN = ${vec3(SUN)};
 
 vec3 fromFace(int face, vec2 p) {
   float s = face < 3 ? 1.0 : -1.0;
@@ -295,31 +302,29 @@ vec3 fromFace(int face, vec2 p) {
 
 // Stars are blurred to the size of a pixel, keeping their total light. Where lensing squeezes
 // the sky they get dimmer, and where it magnifies they get brighter, as they really would.
-vec3 stars(vec3 d, float pixel) {
-  vec3 a = abs(d);
+vec3 stars(vec3 q, float pixel) {
+  vec3 a = abs(q);
   int axis = a.x > a.y && a.x > a.z ? 0 : a.y > a.z ? 1 : 2;
-  int face = d[axis] > 0.0 ? axis : axis + 3;
-  vec2 p = (axis == 0 ? d.yz : axis == 1 ? d.zx : d.xy) / a[axis];
-  const float SIZE = 0.0005;
+  int face = q[axis] > 0.0 ? axis : axis + 3;
+  vec2 p = (axis == 0 ? q.yz : axis == 1 ? q.zx : q.xy) / a[axis];
+  const float SIZE = 0.00045;
   float spread = SIZE * SIZE + 0.4 * pixel * pixel;
   vec3 sum = vec3(0);
-  for (int layer = 0; layer < 3; layer++) {
-    float cells = layer == 0 ? 11.0 : layer == 1 ? 36.0 : 100.0;
-    ivec2 corner = ivec2(floor((p * 0.5 + 0.5) * cells - 0.5));
-    for (int i = 0; i < 4; i++) {
-      ivec2 cell = corner + ivec2(i & 1, i >> 1);
-      vec3 h = random3(ivec3(cell, face + 6 * layer));
-      vec2 at = (vec2(cell) + 0.1 + 0.8 * h.xy) / cells * 2.0 - 1.0;
-      if (any(greaterThan(abs(at), vec2(1)))) continue;
-      vec3 offset = fromFace(face, at) - d;
-      vec3 more = random3(ivec3(cell, 50 + face + 6 * layer));
-      float flux = pow(more.x + 0.02, -1.2) * (layer == 0 ? 5.0 : layer == 1 ? 0.5 : 0.1);
-      float temperature = 3000.0 + 11000.0 * more.y * more.y;
-      vec3 colour = glow(temperature, uSkyShift);
-      sum += colour / blackbody(temperature).g * flux * exp(-dot(offset, offset) / spread);
+  ivec2 corner = ivec2(floor((p * 0.5 + 0.5) * ${float(SKY_CELLS)} - 0.5));
+  for (int i = 0; i < 4; i++) {
+    ivec2 cell = corner + ivec2(i & 1, i >> 1);
+    if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, ivec2(${SKY_CELLS})))) continue;
+    vec2 entry = texelFetch(uStarCells, ivec2(cell.x, cell.y + ${SKY_CELLS} * face), 0).rg;
+    int first = int(entry.x), end = first + int(entry.y);
+    for (int k = first; k < end; k++) {
+      vec4 star = texelFetch(uStarList, ivec2(k & 1023, k >> 10), 0);
+      vec3 offset = fromFace(face, star.xy) - q;
+      float far = dot(offset, offset) / spread;
+      if (far > 14.0) continue;
+      sum += glow(star.w, uSkyShift) / blackbody(star.w).g * star.z * exp(-far);
     }
   }
-  return 0.5 * sum * SIZE * SIZE / spread;
+  return 130.0 * sum * SIZE * SIZE / spread;
 }
 
 float gridLine(float value, float width) { // distance to the nearest whole number, softened
@@ -329,13 +334,17 @@ float gridLine(float value, float width) { // distance to the nearest whole numb
 vec3 background(vec3 d, float pixel) {
   vec3 colour = vec3(0);
   if (uStars) {
-    // The galaxy crosses the picture at an angle, with its bright centre near the hole
-    const vec3 POLE = normalize(vec3(0.42, 0.85, 0.32));
-    const vec3 CENTRE = normalize(cross(POLE, vec3(-1.0, 0.1, 0.35)));
-    vec3 q = vec3(dot(d, CENTRE), dot(d, POLE), dot(d, cross(POLE, CENTRE)));
-    vec2 uv = vec2(0.5 + atan(q.z, q.x) / 6.2831853, 0.5 + asin(clamp(q.y, -1.0, 1.0)) / 3.14159265);
-    vec3 milkyWay = textureLod(uMilkyWay, uv, log2(max(pixel * 4096.0 / 6.2831853, 1.0))).rgb;
-    colour = 0.55 * milkyWay * glow(5500.0, uSkyShift) / blackbody(5500.0).g + stars(d, pixel);
+    // The galaxy crosses the picture at an angle, with its bright centre off to the side
+    const vec3 POLE = ${vec3(GALAXY_POLE)};
+    const vec3 CENTRE = ${vec3(GALAXY_CENTRE)};
+    vec3 q = vec3(dot(d, CENTRE), dot(d, cross(POLE, CENTRE)), dot(d, POLE));
+    vec2 uv = vec2(0.5 - atan(q.y, q.x) / 6.2831853, 0.5 + asin(clamp(q.z, -1.0, 1.0)) / 3.14159265);
+    vec3 milkyWay = textureLod(uMilkyWay, uv, log2(max(pixel * float(textureSize(uMilkyWay, 0).x) / 6.2831853, 1.0))).rgb;
+    colour = 0.45 * milkyWay * glow(5500.0, uSkyShift) / blackbody(5500.0).g + stars(q, pixel);
+    vec3 offset = d - SUN;
+    const float SIZE = 0.0025;
+    float spread = SIZE * SIZE + 0.4 * pixel * pixel;
+    colour += 3000.0 * glow(5800.0, uSkyShift) / blackbody(5800.0).g * exp(-dot(offset, offset) / spread) * SIZE * SIZE / spread;
   }
   if (uSkyGrid) {
     float around = atan(d.z, d.x), up = asin(clamp(d.y, -1.0, 1.0));
@@ -377,7 +386,8 @@ vec2 clouds(vec3 x, float speed, float T, int level) {
     float large = textureLod(uClouds, q * vec3(0.09, 0.14, 0.09), 0.0).r;
     vec2 small = textureLod(uClouds, q * vec3(0.31, 0.5, 0.31) + 0.37, 0.0).rg;
     vec2 wisps = textureLod(uClouds, q * vec3(0.8, 1.4, 0.8) + 0.71, 0.0).rg;
-    sum += (1.0 - 2.0 * abs(age)) * vec2(0.45 * large + 0.33 * small.x + 0.22 * wisps.x, 0.6 * small.y + 0.4 * wisps.y);
+    vec2 fine = textureLod(uClouds, q * vec3(2.3, 3.7, 2.3) + 0.13, 0.0).rg;
+    sum += (1.0 - 2.0 * abs(age)) * vec2(0.42 * large + 0.3 * small.x + 0.18 * wisps.x + 0.1 * fine.x, 0.5 * small.y + 0.32 * wisps.y + 0.18 * fine.y);
   }
   return sum;
 }
@@ -453,7 +463,7 @@ uniform float uCrossingClock[${MAX_FALLING}]; // own time then
 uniform uint uWanted; // which spheres to show, one bit each
 uniform int uFalling;
 uniform bool uDilation;
-uniform float uLamp; // brightness of the light on the spheres from the direction of the hole
+uniform vec3 uLamp; // light from the center, at a distance of 1
 uniform float uPageTime; // T since the page was opened, up to whole hours
 uniform highp sampler2D uPaths; // these three are explained in Props
 uniform highp usampler3D uCells;
@@ -499,15 +509,17 @@ float hand(vec2 p, float turns, float reach, float width, float blur) {
 // A dial that is turned towards the camera. The red hand takes a minute, the other an hour.
 vec3 dial(vec2 p, float tau, float blur) {
   float r = length(p);
-  vec3 colour = vec3(0.93, 0.92, 0.88);
+  vec3 colour = vec3(0.86);
   float around = atan(p.x, p.y) / 6.2831853;
-  float tick = (abs(fract(around * 12.0 + 0.5) - 0.5)) / 12.0 * 6.2831853 * r;
-  float long_ = abs(fract(around * 4.0 + 0.5) - 0.5) < 0.1 ? 0.55 : 0.64;
-  colour *= 1.0 - (1.0 - smoothstep(0.035 - blur, 0.035 + blur, tick)) * smoothstep(long_ - blur, long_ + blur, r);
-  colour = mix(colour, vec3(0.02), hand(p, tau / 3600.0, 0.42, 0.055, blur));
-  colour = mix(colour, vec3(0.85, 0.02, 0.01), hand(p, tau / 60.0, 0.7, 0.035, blur));
-  float rim = smoothstep(0.82 - blur, 0.82 + blur, r);
-  return mix(colour, vec3(0.05, 0.12, 0.35), rim);
+  float tick = abs(fract(around * 60.0 + 0.5) - 0.5) / 60.0 * 6.2831853 * r;
+  float hour = abs(fract(around * 12.0 + 0.5) - 0.5) / 12.0 * 6.2831853 * r;
+  float ticks = (1.0 - smoothstep(0.008 - blur, 0.008 + blur, tick)) * smoothstep(0.75 - blur, 0.75 + blur, r) * min(0.008 / blur, 1.0);
+  ticks = max(ticks, (1.0 - smoothstep(0.022 - blur, 0.022 + blur, hour)) * smoothstep(0.62 - blur, 0.62 + blur, r));
+  colour = mix(colour, vec3(0.012), ticks * (1.0 - smoothstep(0.83 - blur, 0.83 + blur, r)));
+  colour = mix(colour, vec3(0.012), hand(p, tau / 3600.0, 0.48, 0.04, blur));
+  colour = mix(colour, vec3(0.75, 0.012, 0.006), max(hand(p, tau / 60.0, 0.76, 0.018, blur), 1.0 - smoothstep(0.055 - blur, 0.055 + blur, r)));
+  float rim = smoothstep(0.88 - blur, 0.88 + blur, r);
+  return mix(colour, vec3(0.035), rim);
 }
 
 vec3 paint(Hit hit, float T, float pixel) {
@@ -516,20 +528,28 @@ vec3 paint(Hit hit, float T, float pixel) {
   float tau = uDilation ? hit.tau : start + T;
   vec3 n = hit.normal;
   pixel /= ball.y;
+  vec2 uv = vec2(-atan(n.z, n.x) / 6.2831853, acos(clamp(n.y, -1.0, 1.0)) / 3.14159265);
   vec3 colour;
   if (ball.x < 0.5) {
     vec3 axis = normalize(uCamera - hit.center);
     vec3 right = normalize(cross(vec3(0, 1, 0), axis));
     vec2 p = vec2(dot(n, right) * sign(dot(n, axis)), dot(n, cross(axis, right)));
-    colour = dial(p, tau, clamp(pixel, 0.01, 0.3));
+    colour = dial(p, tau, clamp(pixel, 0.004, 0.3));
+  } else if (ball.x < 1.5) {
+    // For seeing what happens to shapes and colours
+    vec2 at = vec2(12.0 * (uv.x - tau / 40.0), 6.0 * uv.y);
+    vec2 sharp = clamp(pixel * vec2(12.0 / (6.2831853 * max(length(n.xz), 0.05)), 6.0 / 3.14159265), 0.01, 0.5);
+    vec2 wave = clamp((abs(fract(at * 0.5) - 0.5) - 0.25) * 2.0 / sharp, -1.0, 1.0);
+    colour = mix(vec3(0.035, 0.04, 0.05), vec3(0.85), 0.5 + 0.5 * wave.x * wave.y);
   } else {
-    vec2 uv = vec2(fract(atan(n.z, n.x) / 6.2831853 + tau / 40.0), acos(clamp(n.y, -1.0, 1.0)) / 3.14159265);
-    colour = textureLod(uLooks, vec3(uv, ball.x - 1.0), log2(max(pixel * 512.0 / 6.2831853, 1.0))).rgb;
+    // Planets take hours to turn
+    float size = float(textureSize(uLooks, 0).x);
+    colour = textureLod(uLooks, vec3(uv, ball.x - 2.0), log2(max(pixel * size / 6.2831853, 1.0))).rgb;
   }
-  // Mostly the light of the disk, plus some from our side so that nothing is ever just black
-  float fromHole = max(0.0, 0.3 + 0.7 * dot(n, -normalize(hit.center)));
-  float fromUs = max(0.0, dot(n, hit.toCamera));
-  return max(lit(colour, hit.g), 0.0) * (0.15 + 0.8 * uLamp * fromHole + 0.8 * fromUs);
+  // What is in the center is large, so its light reaches a bit around the edge
+  float height = dot(hit.center, hit.center);
+  float fromCenter = max(0.0, 0.15 - 0.85 * dot(n, hit.center) / sqrt(height)) / height;
+  return max(lit(colour, hit.g), 0.0) * (0.012 + 1.5 * max(0.0, dot(n, SUN)) + fromCenter * uLamp);
 }
 
 // Things don't really fall in as one solid piece. So the frequency for the last bits can come out
@@ -628,39 +648,58 @@ float findFallen(Ray ray, inout Hit hit) {
 // --- Star ----------------------------------------------------------------------------------
 const star = /* glsl */ `
 uniform vec4 uStar; // radius, time when it began to collapse, time between uRadii, time when it was past its horizon
-uniform float uRadii[${COLLAPSE_SAMPLES}]; // while it collapses
+uniform highp sampler2D uRadii; // while it collapses
 uniform vec3 uMagnet; // direction of a magnetic pole, turning along
-uniform float uStarGain;
+uniform vec2 uStarLight; // temperature that has its colour, and brightness
+uniform float uChurn; // seconds of ours, for what moves on the surface
 uniform float uBlur; // angle by which it turns in one frame, if that is a lot
 uniform bool uField;
-uniform vec4 uShells; // how far out the magnetic field lines go
+uniform float uPlasma; // brightness of what the magnetic field holds
+uniform float uShells[${SHELLS}]; // how far out it is drawn
 uniform float uBeams; // brightness
 
-float starRadius(float T) {
+// Radius at a time, and how fast that changes
+vec2 starRadius(float T) {
   float s = (T - uStar.y) / uStar.z;
-  if (s <= 0.0) return uStar.x;
+  if (s <= 0.0) return vec2(uStar.x, 0.0);
   int i = int(min(s, ${float(COLLAPSE_SAMPLES - 2)}));
-  return max(mix(uRadii[i], uRadii[i + 1], s - float(i)), 0.0);
+  float a = texelFetch(uRadii, ivec2(i, 0), 0).r, b = texelFetch(uRadii, ivec2(i + 1, 0), 0).r;
+  return vec2(max(mix(a, b, s - float(i)), 0.0), (b - a) / uStar.z);
 }
 
 // A direction as seen from the turning star
 vec3 alongStar(vec3 n, float T) { return turn(n, -uTurned - uTurning * T); }
 
-// The patches around the magnetic poles are hottest
+float gStart; // different for each pixel and frame, to smooth out the steps between samples
+
+// 1 along thin lines, where the noise is halfway
+float ridge(float noise, float sharp) { return exp(-abs(noise - 0.5) * sharp); }
+
+// Brightness of the surface. Nobody knows what it looks like up close, but heat does follow the
+// magnetic field: it can't get across the lines easily, so the poles are hottest.
 float warmth(vec3 n) {
-  vec3 q = n * 0.4 + 0.45;
-  vec2 rough = textureLod(uClouds, q, 0.0).rg, fine = textureLod(uClouds, 2.7 * q + 0.3, 0.0).rg;
-  float pole = smoothstep(0.86, 0.985, abs(dot(n, uMagnet)) + 0.06 * (rough.y + fine.x - 1.0));
-  // Veins, where the noise is halfway
-  float vein = 1.0 - smoothstep(0.0, 0.5, abs(fine.y - 0.5));
-  return mix(0.74 + 0.04 * vein * vein + 0.07 * rough.x, 1.0, pole);
+  float up = dot(n, uMagnet);
+  vec3 flat_ = n - up * uMagnet;
+  vec3 drift = 0.012 * uChurn * vec3(0.6, 1.0, -0.4);
+  vec2 bend = textureLod(uClouds, 0.22 * n + drift * 0.5 + 0.3, 0.0).rg - 0.5;
+  // Stretched along the field where it comes out of the surface
+  float stretched = smoothstep(0.6, 0.95, abs(up));
+  vec3 q = mix(n, 1.3 * flat_ / max(length(flat_), 0.12) + 0.35 * up * uMagnet, stretched) + 0.5 * vec3(bend, bend.x - bend.y);
+  vec2 large = textureLod(uClouds, 0.31 * q + drift, 0.0).rg;
+  vec2 middle = textureLod(uClouds, 0.83 * q + 0.07 * large.y - drift + 0.4, 0.0).rg;
+  vec2 small = textureLod(uClouds, 2.3 * q + 0.06 * middle.y + 1.7 * drift + 0.7, 0.0).rg;
+  vec2 fine = textureLod(uClouds, 6.1 * n + 0.1 * small.y - 2.0 * drift, 0.0).rg;
+  float lines = 0.5 * ridge(large.x, 11.0) + 0.45 * ridge(middle.x, 9.0) * (0.4 + large.y) + 0.35 * ridge(small.x, 7.0) * (0.3 + middle.y);
+  float heat = 0.05 + 0.5 * large.y * middle.y + 1.5 * lines * lines * lines + 0.2 * fine.x * small.y;
+  float off = acos(min(abs(up), 1.0)) + 0.1 * (middle.y - 0.5) + 0.05 * (small.x - 0.5);
+  return heat * (1.0 + 2.0 * exp(-7.0 * off * off)) + 3.5 * exp(-34.0 * off * off);
 }
 
-// The light of the surface. height is the distance from the horizon, and sink the speed of the surface.
-vec3 surface(Ray ray, float T, float height, float sink) {
+// The light of the surface. height is the distance from the horizon.
+vec3 surface(Ray ray, float T, float height) {
   float r = uHorizons.x + height;
   vec3 n = uBend ? turn(ray.n, ray.psi) : direction(ray.x, r);
-  vec3 v = sink * n + uTurning * aside(place(r, n));
+  vec3 v = starRadius(T).y * n + uTurning * aside(place(r, n));
   float along = 1.0 + dot(n, v);
   float rate = inversesqrt(max(1.0 - dot(v, v) - pull(r, n) * along * along, 1e-3));
   float g = shiftFrom(frequencyAt(ray, height, rate * v, rate));
@@ -669,19 +708,15 @@ vec3 surface(Ray ray, float T, float height, float sink) {
 #endif
   // How steeply the light leaves. Like on the sun, the edge looks darker.
   float steep = uBend ? ray.du * r * r / area(r, n) / sqrt(max(1.0 - pull(r, n), 0.02)) * g : -dot(ray.dn, n);
-  float shade = 0.3 + 0.7 * clamp(steep, 0.0, 1.0);
-  float cooler = pow(shade, 0.25);
+  float shade = 0.45 + 0.55 * clamp(steep, 0.0, 1.0);
 
   vec3 sum = vec3(0);
   int count = uBlur > 0.05 ? 16 : 1;
   for (int i = 0; i < count; i++) {
     vec3 at = alongStar(n, T);
-    if (count > 1) at = turn(at, uBlur * (float(i) + 0.5) / float(count));
-    if (uHorizon) {
-      sum += 2.5 * shade * max(lit(horizonPaint(at), g), 0.0);
-      continue;
-    }
-    sum += uStarGain * max(glow(uHottest * cooler * warmth(at), g), 0.0);
+    if (count > 1) at = turn(at, uBlur * (float(i) + gStart) / float(count));
+    if (uHorizon) sum += 2.5 * shade * max(lit(horizonPaint(at), g), 0.0);
+    else sum += uStarLight.y * shade * warmth(at) * max(glow(uStarLight.x, g), 0.0);
   }
   sum /= float(count);
 
@@ -694,64 +729,111 @@ vec3 surface(Ray ray, float T, float height, float sink) {
     float off = acos(clamp(dot(n, spot), -1.0, 1.0));
     float wide = size * (1.0 + 1.5 * (1.0 - exp(-0.3 * age)));
     float wave = exp(-pow((off - 0.25 * age) / (0.5 * size + 0.05 * age), 2.0));
-    float flash = 3.0 * exp(-0.25 * age) * exp(-pow(off / wide, 2.0)) + 0.04 * exp(-0.08 * age) * wave;
+    float flash = min(0.9 / size, 3.0) * exp(-0.25 * age) * exp(-pow(off / wide, 2.0)) + 0.04 * exp(-0.08 * age) * wave;
     float warm = 0.5 * exp(-age / 50000.0) * exp(-pow(off / (0.8 * wide), 2.0));
-    sum += uStarGain * (flash * glow(1.6 * uHottest, g) + warm * glow(1.15 * uHottest, g));
+    sum += uStarLight.y * (flash * glow(2.5 * uStarLight.x, g) + warm * glow(1.5 * uStarLight.x, g));
   }
   return max(sum, 0.0);
 }
 
-// Lines of a magnet, drawn on a few shells that they lie on. They turn with the star.
+// Gas that the magnetic field holds, so that it traces its lines, on a few shells that they lie
+// on. And some of the lines themselves. All of it turns with the star.
 void crossField(Ray from, Ray to, float pixel, inout vec3 colour, inout float clear) {
   float r0 = radius(from.x), r1 = radius(to.x);
   vec3 p = alongStar(direction(from.x, r0), from.T), q = alongStar(direction(to.x, r1), to.T);
   float a = dot(p, uMagnet), b = dot(q, uMagnet);
   float before = (1.0 - a * a) / r0, after = (1.0 - b * b) / r1;
   vec3 east = normalize(cross(uMagnet, vec3(0.3, 0.1, 1.0))), north = cross(uMagnet, east);
-  for (int i = 0; i < 4; i++) {
+  vec3 along = normalize(q * r1 - p * r0);
+  float steady = smoothstep(0.05, 0.4, uBlur); // turning too fast to see any details
+  for (int i = 0; i < ${SHELLS}; i++) {
     float shell = 1.0 / uShells[i];
     if ((before - shell) * (after - shell) >= 0.0) continue;
     float t = (shell - before) / (after - before);
     float r = mix(r0, r1, t);
     vec3 n = normalize(mix(p, q, t));
-    vec3 outward = n - dot(n, uMagnet) * uMagnet;
-    float across = length(outward) * r;
-    // A line is round, so it must not get thinner where we look along the shell that it's on
-    vec3 along = normalize(q * r1 - p * r0), slope = 2.0 * dot(n, uMagnet) * uMagnet + (1.0 - 3.0 * dot(n, uMagnet) * dot(n, uMagnet)) * n;
-    float slant = dot(along, cross(uMagnet, normalize(outward))) / max(abs(dot(along, normalize(slope))), 0.02);
-    const float PER = 12.0 / 6.2831853; // every 30 degrees
-    float miss = abs(fract(atan(dot(n, north), dot(n, east)) * PER + 0.5) - 0.5) / PER * across / sqrt(1.0 + min(slant * slant, 100.0));
-    float thickness = 0.03, width = thickness + 0.5 * pixel;
-    float line = (1.0 - smoothstep(0.5 * width, 1.5 * width, miss)) * thickness / width;
-    line = mix(line, 0.06, smoothstep(0.05, 0.4, uBlur)); // turning too fast to see single lines
-    line *= 0.8 * smoothstep(FAR, 0.6 * FAR, r);
-    colour += clear * line * vec3(0.75, 0.45, 1.6);
-    clear *= 1.0 - 0.7 * line;
+    float up = dot(n, uMagnet);
+    vec3 outward = n - up * uMagnet;
+    float across = length(outward);
+    // The shell is thin, but we look through more of it where we look along it
+    float facing = max(abs(dot(along, normalize(2.0 * up * uMagnet + (1.0 - 3.0 * up * up) * n))), 0.02);
+    vec2 around = vec2(dot(n, east), dot(n, north)) / across;
+    if (uPlasma > 0.0 && i < ${SHELLS - 1}) {
+      float seed = 0.37 * float(i);
+      vec2 broad = textureLod(uClouds, vec3(0.45 * around + 0.5, seed + 0.01 * uChurn), 0.0).rg;
+      float strands = textureLod(uClouds, vec3(2.6 * around + 0.5, seed + 0.3 + 0.05 * up + 0.02 * uChurn), 0.0).r;
+      float moving = textureLod(uClouds, vec3(0.9 * around + 0.5, seed + 0.25 * up + 0.07 * uChurn), 0.0).g;
+      float dense = smoothstep(0.35, 0.9, broad.x) * 2.4 * pow(strands, 5.0) * (0.2 + 1.8 * moving * moving);
+      dense = mix(dense, 0.12, steady);
+      float glow_ = uPlasma * dense * min(1.0 / facing, 2.0) * pow(uStar.x / r, 1.6) * smoothstep(FAR, 0.5 * FAR, r);
+      colour += clear * glow_ * mix(vec3(0.35, 0.6, 1.4), vec3(0.75, 0.65, 1.2), broad.y);
+    }
+    if (uField && (i & 1) == 1) {
+      // A line is round, so it must not get thinner where we look along the shell
+      float slant = dot(along, cross(uMagnet, outward / across)) / facing;
+      const float PER = 12.0 / 6.2831853; // every 30 degrees
+      float miss = abs(fract(atan(around.y, around.x) * PER + 0.5) - 0.5) / PER * across * r / sqrt(1.0 + min(slant * slant, 100.0));
+      float thickness = 0.016, width = thickness + 0.5 * pixel;
+      float line = (1.0 - smoothstep(0.5 * width, 1.5 * width, miss)) * thickness / width;
+      line = 0.7 * mix(line, 0.06, steady) * smoothstep(FAR, 0.6 * FAR, r);
+      colour += clear * line * vec3(0.6, 0.75, 1.0);
+      clear *= 1.0 - 0.7 * line;
+    }
   }
 }
 
-// Two cones of light from the magnetic poles. What we'd see from the side is made up: in empty
-// space, a beam is invisible until it hits you. But they bend like real ones, as their light needs
-// time to get out while the star turns.
-vec3 crossBeams(Ray from, Ray to, float dl, float start) {
+float erf_(float x) { float q = x * x; return sign(x) * sqrt(1.0 - exp(-q * (1.2732 + 0.14 * q))); }
+
+// Average of exp(-|a + t b|^2) for t from 0 to 1
+float passBy(vec2 a, vec2 b) {
+  float size = max(length(b), 1e-3);
+  float t = dot(a, b) / size;
+  return exp(-max(dot(a, a) - t * t, 0.0)) * 0.88623 * (erf_(t + size) - erf_(t)) / size;
+}
+
+// A direction in angles from and around the axis, as seen from the star when the light left it
+vec2 emitted(vec3 x, float T, out float r, out float when) {
+  r = radius(x);
+  float late = uDelay ? r - uStar.x + (uBend ? 2.0 * log((r - 1.0) / max(uStar.x - 1.0, 0.1)) : 0.0) : 0.0;
+  when = T - late;
+  vec3 at = alongStar(direction(x, r), when);
+  return vec2(acos(clamp(at.y, -1.0, 1.0)), atan(at.x, at.z));
+}
+
+// Two beams of light from the magnetic poles. What we'd see from the side is made up: in empty
+// space, a beam is invisible until it hits you. But they do bend if the star turns fast enough, as
+// their light needs time to get out, like water from a garden hose.
+vec3 crossBeams(vec3 from, float T0, vec3 to, float T1) {
+  float r0, r1, when0, when1;
+  vec2 p = emitted(from, T0, r0, when0), q = emitted(to, T1, r1, when1);
+  float r = 0.5 * (r0 + r1);
+  vec2 pole = vec2(acos(uMagnet.y), atan(uMagnet.x, uMagnet.z));
+  vec2 piece = vec2(q.x - p.x, mod(q.y - p.y + 3.14159265, 6.2831853) - 3.14159265);
   vec3 sum = vec3(0);
-  float facing = 0.0;
-  for (int i = 0; i < 3; i++) {
-    float z = (float(i) + start) / 3.0;
-    vec3 x = mix(from.x, to.x, z);
-    float r = radius(x);
-    if (r > FAR) continue;
-    vec3 n = direction(x, r);
-    float late = uDelay ? r - uStar.x + (uBend ? 2.0 * log((r - 1.0) / max(uStar.x - 1.0, 0.1)) : 0.0) : 0.0;
-    vec3 at = alongStar(n, mix(from.T, to.T, z) - late);
-    if (uBlur > 0.05) at = turn(at, uBlur * fract(start * 7.0 + 0.618 * float(i) + 3.3 * r));
-    float off = acos(min(abs(dot(at, uMagnet)), 1.0)) / 0.11;
-    if (off > 2.5) continue;
-    float towards = max(dot(normalize(from.x - to.x), n), 0.0);
-    float strength = exp(-off * off) * (1.0 + 60.0 * pow(towards, 60.0)) / (r * r) * smoothstep(FAR, 0.3 * FAR, r);
-    sum += strength * vec3(0.55, 0.75, 1.3);
+  for (int side = 0; side < 2; side++) {
+    vec2 off = vec2(p.x - pole.x, mod(p.y - pole.y + 3.14159265, 6.2831853) - 3.14159265);
+    for (int part = 0; part < 2; part++) {
+      float wide = part == 0 ? 0.014 : 0.06;
+      if (min(abs(off.x), abs(off.x + piece.x)) > 3.5 * wide && off.x * (off.x + piece.x) > 0.0) continue;
+      float smeared = sqrt(wide * wide + 0.318 * pow(uBlur * sin(pole.x), 2.0));
+      vec2 scale = vec2(1.0 / wide, sin(pole.x) / smeared);
+      sum += passBy(off * scale, piece * scale) * wide / smeared * (part == 0 ? vec3(3.6, 4.2, 5.4) : vec3(0.06, 0.09, 0.2));
+    }
+    pole = vec2(3.14159265 - pole.x, pole.y + 3.14159265);
   }
-  return uBeams * sum * dl / 3.0;
+  // Close to the line of sight it is the beam itself that we see
+  float towards = max(dot(normalize(from - to), normalize(from + to)), 0.0);
+  return uBeams * sum * (1.0 + 25.0 * pow(towards, 150.0)) * distance(from, to) / (r * (r + 6.0)) * smoothstep(400.0, 100.0, r)
+    * smoothstep(5.0, 2.0, uTurning * r) * smoothstep(1.5, 0.6, uTurning * abs(when1 - when0)); // wound up too tightly to draw
+}
+
+// A thin glow right above the surface: exp(-(r^2 - R^2) / spread) along a straight line
+float haze(vec3 from, vec3 to) {
+  float spread = 0.16 * uStar.x * uStar.x;
+  vec3 along = to - from;
+  float size = max(length(along), 1e-4), t = dot(from, along) / size, s = sqrt(spread);
+  float low = dot(from, from) - t * t;
+  return exp(min((uStar.x * uStar.x - low) / spread, 0.0)) * 0.88623 * s * (erf_((t + size) / s) - erf_(t / s));
 }
 `;
 
@@ -773,7 +855,7 @@ float missBy(vec3 from, vec3 along, vec3 a, vec3 piece, out float t, out float s
 }
 
 void crossTrails(Ray from, Ray to, uint near, ivec3 cell, float pixel, inout vec3 colour, inout float clear) {
-  float thickness = min(0.025, 3.0 * pixel); // or they'd be in the way up close
+  float thickness = min(0.014, 2.0 * pixel); // or they'd be in the way up close
   float width = thickness + 0.5 * pixel;
   vec3 along = to.x - from.x;
   for (int i = 0; i < ${TRAILS}; i++) {
@@ -808,7 +890,7 @@ void crossTrails(Ray from, Ray to, uint near, ivec3 cell, float pixel, inout vec
     float line = 1.0 - smoothstep(0.5 * width, 1.5 * width, best);
     if (uTrail[i].z != 0.0) line *= 1.0 - smoothstep(0.8, 1.0, abs(ahead) / uTrail[i].w);
     line *= uTrail[i].y * (ahead > 0.0 ? uAhead : 1.0) * thickness / width;
-    colour += clear * line * vec3(0.55, 0.8, 1.0);
+    colour += clear * line * vec3(0.4, 0.55, 0.7);
     clear *= 1.0 - line;
   }
 }
@@ -821,6 +903,7 @@ precision highp int;
 layout(location = 0) out vec4 result;
 
 uniform vec2 uSize; // of the picture, in pixels
+uniform vec3 uShift_; // of each pixel in this frame, and of the samples of the gas
 uniform vec3 uCamera;
 uniform mat3 uView; // right, up and backward
 uniform float uZoom; // tangent of half the vertical field of view
@@ -864,10 +947,13 @@ ${star}
 float dither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 
 void main() {
-  vec2 p = (gl_FragCoord.xy * 2.0 - uSize) / uSize.y * uZoom;
+  vec2 p = ((gl_FragCoord.xy + uShift_.xy) * 2.0 - uSize) / uSize.y * uZoom;
   Ray ray = startRay(uCamera, normalize(uView * vec3(p, -1.0)));
   float pixelAngle = 2.0 * uZoom / uSize.y;
-  float start = dither(gl_FragCoord.xy);
+  float start = fract(dither(gl_FragCoord.xy) + uShift_.z);
+#ifdef STAR
+  gStart = start;
+#endif
 
   vec3 colour = vec3(0);
   float clear = 1.0; // share of the light from further along that still gets through
@@ -880,31 +966,49 @@ void main() {
   float part = 1.0; // of the next step, if it does
 #endif
 
+  Ray final = ray; // if it escapes, where it goes
+  int leaving = 0; // steps since it did
   for (int i = 0; i < 700; i++) {
     float r = uBend ? 1.0 / ray.u : radius(ray.x);
-    if (r < uHorizons.x + CLOSE) { captured = true; break; }
-    float ds = stepSize(ray, r, 0.09 * uFineness);
-    if (r > FAR) {
-      if (!uBend && dot(ray.x, ray.dn) > 0.0) { escaped = true; break; }
-      if (uBend && ray.u < -1.1 * ray.du * ds) { ray = flyAway(ray); escaped = true; break; }
-    }
+    Ray next = ray;
     float dl;
+    if (leaving > 0) { // only for the beams, which go on for a long way
+      if (leaving++ > 14) break;
+      float further = min(0.3 * length(ray.x), 0.7 / uTurning);
+      next.x += further * normalize(uBend ? turn(final.n, final.psi) : final.dn);
+      if (uDelay) next.T -= further;
+      r = 1e3;
+    } else {
+      if (r < uHorizons.x + CLOSE) { captured = true; break; }
+      float ds = stepSize(ray, r, 0.09 * uFineness);
+      if (r > FAR && (uBend ? ray.u < -1.1 * ray.du * ds : dot(ray.x, ray.dn) > 0.0)) {
+        escaped = true;
+        final = ray;
+        if (uBend) final = flyAway(ray);
 #ifdef STAR
-    ds *= part;
+        if (uBeams > 0.0) { leaving = 1; continue; }
 #endif
-    Ray next = stepRay(ray, ds, dl);
+        break;
+      }
+#ifdef STAR
+      ds *= part;
+#endif
+      next = stepRay(ray, ds, dl);
+    }
 #ifdef STAR
     bool landed = part < 1.0;
     if (!landed && r < FAR) {
-      float below = (uBend ? 1.0 / next.u : radius(next.x)) - starRadius(next.T);
+      float below = (uBend ? 1.0 / next.u : radius(next.x)) - starRadius(next.T).x;
       if (below <= 0.0) { // go back, and only as far as the surface
-        float above = max(r - starRadius(ray.T), 0.0);
+        float above = max(r - starRadius(ray.T).x, 0.0);
         part = min(above / (above - below), 0.9999);
         continue;
       }
     }
 #endif
 
+    vec3 visible = next.x; // the end of the part of the step that we can see
+    float before = clear;
     if (r < FAR) {
       ivec3 cell = cellAt(0.5 * (ray.x + next.x));
       uvec2 near = texelFetch(uCells, cell, 0).rg;
@@ -916,6 +1020,7 @@ void main() {
       if (hit.ball >= 0) {
         end.x = mix(ray.x, next.x, hit.z);
         end.T = mix(ray.T, next.T, hit.z);
+        visible = end.x;
       }
 #ifdef CHECK
       if (hit.ball >= 0) { result = vec4(hit.g, hit.tau, end.T, 100.0 + float(hit.ball)); return; }
@@ -931,41 +1036,49 @@ void main() {
       if (near.y != 0u) crossTrails(ray, end, near.y, cell, pixelAngle * far, colour, clear);
       if (uDisk) crossDisk(ray, end, dl * hit.z, start, colour, clear);
 #ifdef STAR
-      if (uField) crossField(ray, end, pixelAngle * far, colour, clear);
-      if (uBeams > 0.0) colour += clear * crossBeams(ray, end, dl * hit.z, start);
+      if (uField || uPlasma > 0.0) crossField(ray, end, pixelAngle * far, colour, clear);
+      if (!uHorizon && ray.T < uStar.y) colour += clear * 0.05 * uStarLight.y * haze(ray.x, end.x) * glow(1.5 * uStarLight.x, sqrt(max(1.0 - 1.0 / uStar.x, 0.001)) / E);
 #endif
       if (hit.ball >= 0) {
         colour += clear * paint(hit, end.T, pixelAngle * far);
         clear = 0.0;
       }
-      if (clear < 0.005) break;
     }
 #ifdef STAR
-    if (landed) {
+    if (uBeams > 0.0) colour += before * crossBeams(ray.x, ray.T, visible, next.T);
+    if (landed && clear > 0.005) {
       ray = next;
       height = max((uBend ? 1.0 / ray.u : radius(ray.x)) - uHorizons.x, 1e-4);
       break;
     }
 #endif
+    if (clear < 0.005) break;
     travelled += distance(ray.x, next.x);
     ray = next;
   }
+  if (escaped) ray = final;
 
   // These are needed for every pixel, or they can't be compared with the neighbours'
   vec3 d = normalize(uBend ? turn(ray.n, ray.psi) : ray.dn);
   float pixel = max(length(dFdx(d)), length(dFdy(d)));
   pixel = clamp(pixel, 0.05 * pixelAngle, 1.0);
 
+  float fell = -1e9; // when the thing that we see at the horizon fell in
+  if (captured) {
+    hit.ball = -1;
+    fell = findFallen(ray, hit);
+  }
+
 #ifdef STAR
   // A star that collapsed stays at its horizon like everything that fell in, see findFallen
-  if (captured && uBend && uDelay && ray.T > uStar.w && findFallen(ray, hit) < uStar.w) {
+  if (captured && uBend && uDelay && ray.T > uStar.w && fell < uStar.w) {
     float since = uStar.w - ray.T;
     height = max((1.0 / ray.u - uHorizons.x) * exp(0.5 * (uHorizons.x - uHorizons.y) / uHorizons.x * since), 1e-30);
     ray.psi += uSpin / uHorizons.x * since;
     ray.T = uStar.w;
   }
   if (height > 0.0 && clear > 0.005) {
-    vec3 light = surface(ray, ray.T, height, (starRadius(ray.T + 0.05) - starRadius(ray.T - 0.05)) / 0.1);
+    vec3 light = surface(ray, ray.T, height);
 #ifdef CHECK
     result = vec4(light, 200.0);
     return;
@@ -977,16 +1090,13 @@ void main() {
 
 #ifdef CHECK
   if (captured) {
-    float T = findFallen(ray, hit);
-    result = hit.ball >= 0 ? vec4(hit.g, hit.tau, T, 100.0 + float(hit.ball)) : vec4(normalize(ray.x), -1.0 + ray.T);
+    result = hit.ball >= 0 ? vec4(hit.g, hit.tau, fell, 100.0 + float(hit.ball)) : vec4(normalize(ray.x), -1.0 + ray.T);
   } else result = vec4(d, 1.0);
   return;
 #endif
   if (clear > 0.005) {
     if (captured) {
-      hit.ball = -1;
-      float T = findFallen(ray, hit);
-      if (hit.ball >= 0) colour += clear * paint(hit, T, pixelAngle * travelled);
+      if (hit.ball >= 0) colour += clear * paint(hit, fell, pixelAngle * travelled);
       else if (uHorizon) colour += clear * horizonPaint(turn(direction(ray.x, uHorizons.x), -uTurned - uSpin / uHorizons.x * ray.T));
     } else if (escaped) {
       colour += clear * max(background(d, pixel), 0.0);
@@ -1003,6 +1113,28 @@ layout(location = 0) out vec4 result;
 uniform sampler2D uInput;
 uniform vec2 uTexel; // of the input
 uniform vec2 uSize; // of the output
+`;
+
+// Blends each frame with the ones before. Each looks at slightly different places within the
+// pixels, so this smooths edges and grain. Whatever changed too much is limited to the colours
+// around it, or moving things would leave trails.
+export const blendFragment = /* glsl */ `${picture}
+uniform sampler2D uBefore;
+uniform float uKeep;
+vec3 calm(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); } // or single bright points would flicker
+vec3 wild(vec3 c) { return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4); }
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  vec3 sum = vec3(0), squares = vec3(0), now = calm(texelFetch(uInput, at, 0).rgb);
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    vec3 c = calm(texelFetch(uInput, clamp(at + ivec2(x, y), ivec2(0), ivec2(uSize) - 1), 0).rgb);
+    sum += c;
+    squares += c * c;
+  }
+  vec3 mean = sum / 9.0, range = 1.5 * sqrt(max(squares / 9.0 - mean * mean, 0.0)) + 0.002;
+  vec3 before = clamp(calm(texelFetch(uBefore, at, 0).rgb), mean - range, mean + range);
+  result = vec4(wild(mix(now, before, uKeep)), 1.0);
+}
 `;
 
 export const shrinkFragment = /* glsl */ `${picture}
@@ -1033,7 +1165,11 @@ void main() {
   vec2 uv = gl_FragCoord.xy / uSize;
   vec3 c = texture(uInput, uv).rgb;
   c = mix(c, texture(uGlare, uv).rgb, uGlareShare);
-  c = 1.0 - 1.0 / ((1.0 + 0.5 * c) * (1.0 + 0.5 * c)); // like film: bright things slowly turn white
+  // Like film: bright things slowly turn white (the ACES curve, as fitted by Stephen Hill)
+  c = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777) * (1.15 * c);
+  c = (c * (c + 0.0245786) - 0.000090537) / (c * (0.983729 * c + 0.4329510) + 0.238081);
+  c = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602) * c;
+  c = clamp(c, 0.0, 1.0);
   c = mix(12.92 * c, 1.055 * pow(max(c, 1e-6), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
   c += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
   result = vec4(c, 1.0);

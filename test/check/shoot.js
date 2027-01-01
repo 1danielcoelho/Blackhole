@@ -7,17 +7,22 @@ import { openPage } from './browser.js';
 const set = (id, value) => `document.getElementById('${id}').${typeof value === 'boolean' ? 'checked' : 'value'} = ${value};`;
 const pick = (body) => `document.getElementById('body').value = '${body}'; document.getElementById('panel').dispatchEvent(new Event('input'));`;
 const SHOTS = {
-  neutron: pick('neutron'),
-  neutronPaint: pick('neutron') + set('horizon', true) + set('orbiters', false),
-  neutronPaintFlat: pick('neutron') + set('horizon', true) + set('orbiters', false) + set('bend', false),
-  neutronSmall: pick('neutron') + set('horizon', true) + set('orbiters', false) + set('radius', 4.7),
-  neutronDisk: pick('neutron') + set('disk', true),
-  neutronHot: pick('neutron') + set('temperature', 6),
-  pulsar: pick('pulsar'),
-  pulsarAbove: pick('pulsar') + 'camera.toPitch = 1.2; camera.toDistance = 40;',
-  pulsarPaint: pick('pulsar') + set('horizon', true) + set('beams', false),
+  quiet: pick('quiet'),
+  quietPaint: pick('quiet') + set('horizon', true) + set('orbiters', false),
+  quietPaintFlat: pick('quiet') + set('horizon', true) + set('orbiters', false) + set('bend', false),
+  quietSmall: pick('quiet') + set('orbiters', false) + set('radius', 4.7),
+  quietDisk: pick('quiet') + set('disk', true),
+  crab: pick('crab'),
+  crabAbove: pick('crab') + 'camera.toPitch = 1.2; camera.toDistance = 60;',
+  crabReal: pick('crab') + set('slow', 0),
+  fastest: pick('fastest'),
+  fastestAbove: pick('fastest') + 'camera.toPitch = 1.2; camera.toDistance = 60;',
+  fastestReal: pick('fastest') + set('slow', 0),
   magnetar: pick('magnetar'),
-  pulsarReal: pick('pulsar') + set('slow', 0),
+  magnetarLines: pick('magnetar') + set('field', true),
+  magnetarClose: pick('magnetar') + 'camera.toDistance = 7;',
+  lines: set('trails', true) + set('clock', true),
+  behind: 'camera.toYaw = 3.5; camera.toPitch = 0.1;',
   default: '',
   above: 'camera.toPitch = 0.9;',
   edge: 'camera.toPitch = 0.02; camera.toDistance = 14;',
@@ -57,7 +62,7 @@ const RELEASE = `
   const s = Math.sin, c = Math.cos;
   [0, 1, 2, 3, 4].forEach((i) => {
     const a = camera.yaw + 0.2 + 1.2 * (i - 2), h = 0.5, fast = 0.02 * i;
-    props.release({ look: i % 5, size: 0.45, place: [8 * c(h) * s(a), 8 * s(h), 8 * c(h) * c(a)],
+    props.release({ look: i, size: [0.45, 0.45, 0.9, 0.45, 0.317][i], place: [8 * c(h) * s(a), 8 * s(h), 8 * c(h) * c(a)],
       velocity: [fast * c(a), 0, -fast * s(a)] });
   });`;
 for (const time of [10, 28, 36, 40, 60]) SHOTS[`fall${time}`] = { setUp: FALL + set('disk', false), after: RELEASE, time };
@@ -78,11 +83,13 @@ const names = Object.keys(SHOTS).filter((name) => !wanted.length || wanted.some(
 
 async function shoot(name) {
   const shot = typeof SHOTS[name] === 'string' ? { setUp: SHOTS[name], after: '', time: 5 } : SHOTS[name];
-  const page = await openPage('index.html', 'window.blackhole && blackhole.view.trace.uniforms.uMilkyWay.value.image?.complete');
+  const page = await openPage('index.html', '!!window.blackhole');
   try {
     await page.evaluate(`(async () => {
       const { camera, props, ui, view, advance, draw } = blackhole;
       view.renderer.setAnimationLoop(null);
+      await view.loaded;
+      ui.introduce = () => {};
       if (${shot.setUp.includes("'body'")}) await view.prepareStar();
       ${shot.setUp}
       ui.read();
@@ -90,7 +97,11 @@ async function shoot(name) {
       ${shot.after}
       const steps = Math.ceil(${shot.time} / 0.5);
       for (let i = 0; i < steps; i++) advance(${shot.time} / steps / ui.settings.speed);
-      draw();
+      for (let i = 0; i < 16; i++) { // that's how many it takes to get rid of the grain
+        view.setScene(camera, props, ui.settings);
+        view.draw(ui.settings);
+      }
+      ui.updateHud(camera.position(), props);
     })()`);
     const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(new URL(`${name}.png`, out), Buffer.from(data, 'base64'));

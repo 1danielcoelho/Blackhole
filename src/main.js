@@ -1,6 +1,7 @@
 import { build, collapse } from './bodies.js';
 import { Camera, NEAREST, control } from './camera.js';
-import { BALLS_TO_DROP, CLOCK_TO_DROP, Props, lightDelay, thingsNear } from './props.js';
+import { BALL_TO_DROP, CLOCK_TO_DROP, Props, lightDelay, thingsNear } from './props.js';
+import { Pulses } from './sound.js';
 import { UI } from './ui.js';
 import { View } from './view.js';
 
@@ -18,11 +19,17 @@ const props = new Props();
 // --- Dropping things ------------------------------------------------------------------------
 
 const delay = (from) => (ui.settings.effects.delay ? lightDelay(from, camera.position()) : 0);
-let next = Math.floor(6 * Math.random());
-const drop = (things) => props.drop(things[next++ % things.length], delay);
-const dropBall = () => drop(BALLS_TO_DROP);
-const dropClock = () => drop([CLOCK_TO_DROP]);
-const dropThing = () => drop(thingsNear(ui.settings.body));
+let next = 0;
+const drop = (thing) => {
+  ui.slowDown();
+  props.drop(thing, delay, Math.random, camera.position());
+};
+const dropBall = () => drop(BALL_TO_DROP);
+const dropClock = () => drop(CLOCK_TO_DROP);
+const dropThing = () => {
+  const things = thingsNear(ui.settings.body);
+  drop(things[next++ % things.length]);
+};
 document.getElementById('drop-ball').addEventListener('click', dropBall);
 document.getElementById('drop-clock').addEventListener('click', dropClock);
 document.getElementById('drop-thing').addEventListener('click', dropThing);
@@ -36,10 +43,11 @@ addEventListener('keydown', (e) => {
 
 // --- What is in the center --------------------------------------------------------------------
 
+const LINGER = 6; // seconds for which an impact is worth watching
 let built = '';
 function rebuild() {
-  const { body, spin, turns, radius } = ui.settings;
-  const wanted = JSON.stringify(body.star ? [radius, turns] : [spin]);
+  const { body, spin, radius } = ui.settings;
+  const wanted = JSON.stringify(body.star ? [radius] : [spin]);
   if (body === props.body && wanted === built) return;
   if (body.star && !view.starReady) return; // soon
   built = wanted;
@@ -54,11 +62,30 @@ function rebuild() {
   camera.nearest = Math.max(NEAREST, 1.15 * hole.floor + 0.3);
 }
 
+// --- Sound ------------------------------------------------------------------------------------
+
+const pulses = new Pulses();
+/** One click for each time that the magnetic pole faces us. */
+function hum() {
+  const { hole, T, seen, turned } = props;
+  const { speed, sound } = ui.settings;
+  const r = camera.distance;
+  const late = ui.settings.effects.delay && hole.star ? r - hole.floor + 2 * Math.log((r - 1) / (hole.floor - 1)) : 0;
+  const around = Math.PI / 2 + turned + (T - seen - late) * hole.turning; // the pole is at x
+  pulses.update(sound && !!hole.star, (speed * hole.turning) / (2 * Math.PI), (around - camera.yaw) / (2 * Math.PI));
+}
+
 // --- Loop -----------------------------------------------------------------------------------
 
+let current = ui.settings; // or still those from before, while a star isn't ready yet
+
 function advance(dt) {
-  const { effects, speed } = ui.settings;
   rebuild();
+  if (props.body === ui.settings.body) {
+    ui.update(dt, props.falling.some(({ gone }) => gone < LINGER));
+    current = ui.settings;
+  }
+  const { effects, speed } = current;
   camera.update(dt);
   const { hole } = props;
   const place = camera.position();
@@ -70,8 +97,8 @@ function advance(dt) {
 }
 
 function draw() {
-  view.setScene(camera, props, ui.settings);
-  view.draw(ui.settings);
+  view.setScene(camera, props, current);
+  view.draw(current);
   ui.updateHud(camera.position(), props);
 }
 
@@ -84,6 +111,7 @@ view.renderer.setAnimationLoop(() => {
   advance(Math.min(elapsed, 0.1)); // nothing leaps ahead after a stall
   view.keepPace(elapsed);
   draw();
+  hum();
   if (++frames === 10) view.prepareStar();
 });
 

@@ -6,6 +6,8 @@
 export const CELLS = 32; // per side
 export const NEAR = 0.2; // distance at the middle
 export const FAR = 20; // and at the edge. Everything is closer than that.
+// And the stars of the sky are in squares on the faces of a cube
+export const SKY_CELLS = 40; // per side of a face
 const SPAN = Math.log(FAR / NEAR);
 
 /** Position in cells. The shader has the same. */

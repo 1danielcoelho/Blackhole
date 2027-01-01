@@ -246,8 +246,8 @@ async function checkFrozen(spin) {
 
 async function checkStar(turns, size) {
   // --- Where on the surface each ray of a few rows ends, and with what frequency ---
-  const star = { body: 'pulsar', turns, radius: size, spin: 0 };
-  const hole = build(BODIES.pulsar, star);
+  const star = { body: 'crab', turns, radius: size, spin: 0 };
+  const hole = build({ ...BODIES.crab, turns }, star);
   const { radius: surface, turning } = hole.star;
   const [width, distance, fov] = [200, 14, 50];
   const errors = { place: [], shift: [] };
@@ -298,19 +298,22 @@ async function checkStar(turns, size) {
 
 async function measureSpeed() {
   // --- Speed ---
-  const everything = ['disk', 'stars', 'orbiters', 'trails', 'glare'];
+  const normal = ['disk', 'stars', 'orbiters', 'glare'];
+  const everything = [...normal, 'clock', 'trails'];
   for (const [name, options] of Object.entries({
     'normal view, 1080p': { distance: 28, pitch: 0.17, width: 1920, height: 1080 },
     'normal view, 4K': { distance: 28, pitch: 0.17, width: 3840, height: 2160 },
+    'with clock and lines, 4K': { distance: 28, pitch: 0.17, width: 3840, height: 2160, show: everything },
     'from far away, 4K': { distance: FARTHEST, pitch: 0.17, width: 3840, height: 2160 },
     'inside the disk, 4K': { distance: 12, pitch: 0.05, width: 3840, height: 2160 },
-    'with 8 falling, 4K': { distance: 28, pitch: 0.17, width: 3840, height: 2160, drops: 8 },
-    'with 8 falling and spin, 4K': { distance: 28, pitch: 0.17, width: 3840, height: 2160, drops: 8, spin: 0.95 },
+    'with 8 falling, 4K': { distance: 28, pitch: 0.17, width: 3840, height: 2160, drops: 8, show: everything },
+    'with 8 falling and spin, 4K': { distance: 28, pitch: 0.17, width: 3840, height: 2160, drops: 8, spin: 0.95, show: everything },
     'fastest spin, close, 4K': { distance: 8, pitch: 0.17, width: 3840, height: 2160, spin: FASTEST },
-    'neutron star, 4K': { distance: 19, pitch: 0.17, width: 3840, height: 2160, star: { body: 'neutron', turns: 1, radius: 12 }, show: ['stars', 'orbiters', 'trails', 'glare'] },
-    'pulsar with everything, 4K': { distance: 19, pitch: 0.17, width: 3840, height: 2160, drops: 8, star: { body: 'pulsar', turns: 716, radius: 12 }, show: [...everything, 'field', 'beams'] },
+    'neutron star, 4K': { distance: 19, pitch: 0.17, width: 3840, height: 2160, star: { body: 'quiet', radius: 12 }, show: ['stars', 'orbiters', 'glare'] },
+    'pulsar, 4K': { distance: 19, pitch: 0.17, width: 3840, height: 2160, star: { body: 'crab', radius: 12 }, show: ['stars', 'beams', 'glare'] },
+    'magnetar with everything, 4K': { distance: 19, pitch: 0.17, width: 3840, height: 2160, drops: 8, star: { body: 'magnetar', radius: 12 }, show: [...everything, 'field', 'beams'] },
   })) {
-    const time = await evaluate(`measure(${JSON.stringify({ fov: 60, show: everything, ...options })})`);
+    const time = await evaluate(`measure(${JSON.stringify({ fov: 60, show: normal, ...options })})`);
     console.log(`     ${name}: ${time.toFixed(1)} ms per frame`);
   }
 }

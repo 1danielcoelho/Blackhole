@@ -17,7 +17,8 @@
         overscroll-behavior: none;
         background: #000;
         color: #fff;
-        font: 18px/1.5 system-ui, sans-serif;
+        font: 15px/1.5 system-ui, sans-serif;
+        accent-color: #b8c4d0;
         touch-action: none;
         -webkit-user-select: none;
         user-select: none;
@@ -36,12 +37,12 @@
         left: max(12px, env(safe-area-inset-left));
         top: max(12px, env(safe-area-inset-top));
         box-sizing: border-box;
-        width: 340px;
+        width: 290px;
         max-height: calc(100dvh - 24px);
-        padding: 14px 18px;
+        padding: 12px 16px;
         overflow: auto;
-        border-radius: 10px;
-        background: #000a;
+        border-radius: 8px;
+        background: #0009;
         touch-action: pan-y;
         font-variant-numeric: tabular-nums;
       }
@@ -54,12 +55,12 @@
       label:has([type='checkbox']) { margin-top: 2px; }
       output { float: right; }
       input[type='range'] { display: block; width: 100%; margin: 2px 0 0; }
-      input[type='checkbox'] { width: 18px; height: 18px; vertical-align: -3px; }
+      input[type='checkbox'] { width: 15px; height: 15px; margin: 0 4px 0 0; vertical-align: -2px; }
       summary { margin-top: 12px; cursor: pointer; }
       select {
         float: right;
         padding: 2px 6px;
-        border: 1px solid #fff6;
+        border: 1px solid #fff4;
         border-radius: 6px;
         background: #111;
         color: inherit;
@@ -68,12 +69,12 @@
       #about { float: right; margin: 6px -6px 0 0; padding: 6px; color: inherit; }
       .why {
         position: relative;
-        width: 20px;
-        height: 20px;
+        width: 17px;
+        height: 17px;
         margin-left: 2px;
         padding: 0;
         border-radius: 50%;
-        font-size: 13px;
+        font-size: 11px;
         line-height: 1;
         vertical-align: 1px;
         cursor: help;
@@ -85,11 +86,11 @@
         width: max-content;
         max-width: min(320px, calc(100vw - 16px));
         padding: 10px 14px;
-        border: 1px solid #fff6;
+        border: 1px solid #fff4;
         border-radius: 10px;
         background: #111;
-        font-size: 16px;
-        line-height: 1.4;
+        font-size: 14px;
+        line-height: 1.45;
         pointer-events: none;
       }
       #drop {
@@ -104,9 +105,9 @@
         max-width: calc(100vw - 24px);
         transform: translateX(-50%);
       }
-      #drop button { padding: 10px 20px; }
+      #drop button { padding: 8px 16px; }
       button {
-        border: 1px solid #fff6;
+        border: 1px solid #fff4;
         border-radius: 10px;
         background: #000a;
         color: inherit;
@@ -127,6 +128,33 @@
         #panel { right: max(12px, env(safe-area-inset-right)); width: auto; }
         #drop button { padding: 10px 14px; }
       }
+      #fact {
+        position: fixed;
+        right: max(16px, env(safe-area-inset-right));
+        top: max(14px, env(safe-area-inset-top));
+        width: 350px;
+        text-align: right;
+        text-shadow: 0 0 6px #000, 0 0 2px #000;
+        pointer-events: none;
+      }
+      #fact[hidden] { display: none; }
+      #fact strong { font-size: 1.35em; font-weight: 600; }
+      #fact p { margin: 4px 0 0; }
+      #fact-about { opacity: 0.75; }
+      #fact-turns { margin-top: 10px !important; font-weight: 600; }
+      #fact-count { font-variant-numeric: tabular-nums; }
+      @media (max-width: 700px) {
+        #fact {
+          top: auto;
+          bottom: 150px;
+          left: 16px;
+          right: 16px;
+          width: auto;
+          text-align: center;
+        }
+        #fact-about { display: none; }
+        body:has(#options[open]) #fact { display: none; }
+      }
     </style>
   </head>
   <body>
@@ -137,16 +165,17 @@
       <h2>How fast clocks run <button type="button" class="why" aria-label="Explain" data-tip="Compared to a clock far away. Gravity slows clocks down, and so does moving fast.">?</button></h2>
       <dl>
         <dt>Yours <button type="button" class="why" aria-label="Explain" data-tip="You hover in place, so only gravity slows down your clock. Zoom in to feel more of it.">?</button></dt><dd id="yours"></dd>
-        <div id="orbiting-row"><dt>Orbiting clock <button type="button" class="why" aria-label="Explain" data-tip="It is slowest where its orbit gets closest, as gravity is stronger there and it moves faster. Its red hand takes 15 seconds." data-tip-star="It is slowest where its orbit gets closest, as gravity is stronger there and it moves faster. Its red hand takes less than a millisecond.">?</button></dt><dd id="orbiting"></dd></div>
+        <div id="orbiting-row"><dt>On <span id="orbiting-name"></span> <button type="button" class="why" aria-label="Explain" data-tip="It is slowest where its orbit gets closest, as gravity is stronger there and it moves faster.">?</button></dt><dd id="orbiting"></dd></div>
       </dl>
       <a id="about" href="https://1danielcoelho.github.io/blackhole/" target="_blank" rel="noopener">What's this?</a>
       <details id="options">
         <summary>Options</summary>
-        <label>In the center <button type="button" class="why" aria-label="Explain" data-tip="Outside of a star, gravity is the same as around a black hole with the same mass. Neutron stars are so small that you can get close enough to notice: 1.4 suns in a ball of 24 km. A pulsar is one whose beams sweep over us, this one as often as the fastest known. Magnetars have the strongest magnetic fields known, and turn slowly.">?</button>
+        <label>In the center <button type="button" class="why" aria-label="Explain" data-tip="Outside of a star, gravity is the same as around a black hole with the same mass. Neutron stars are so small that you can get close enough to notice: 1.4 suns in a ball of 24 km. A pulsar is one whose beams sweep over us. The stars here are real ones, and turn as fast as they really do. What they look like up close is a guess.">?</button>
           <select id="body">
             <option value="hole">Black hole</option>
-            <option value="neutron">Neutron star</option>
-            <option value="pulsar">Pulsar</option>
+            <option value="quiet">Neutron star</option>
+            <option value="crab">Crab Pulsar</option>
+            <option value="fastest">Fastest pulsar</option>
             <option value="magnetar">Magnetar</option>
           </select></label>
         <label data-for="hole">Simulation speed <button type="button" class="why" aria-label="Explain" data-tip="1× is real time for a hole of 26,000 suns, whose horizon has a radius of 78,000 km. A hole ten times heavier would look the same, but everything would be ten times bigger and take ten times as long.">?</button> <output id="speed-value"></output>
@@ -155,11 +184,9 @@
           <input id="slow" type="range" min="-5.05" max="0" step="0.05" value="-4.15" /></label>
         <label data-for="star">Radius <button type="button" class="why" aria-label="Explain" data-tip="Real neutron stars have 10 to 14 km. The smaller, the more of the far side you can see. Below 4.65 km nothing could hold this star up, and it collapses into a black hole.">?</button> <output id="radius-value"></output>
           <input id="radius" type="range" min="4.5" max="16" step="0.05" value="12" /></label>
-        <label data-for="star">Spin <button type="button" class="why" aria-label="Explain" data-tip="The fastest known pulsar turns 716 times per second, so its equator moves at 18% of the speed of light. Magnetars take a few seconds for each turn.">?</button> <output id="turns-value"></output>
-          <input id="turns" type="range" min="-1" max="2.855" step="0.005" value="0" /></label>
         <label data-for="hole">Spin <i>a</i> = <i>cJ</i> / <i>GM</i>² <button type="button" class="why" aria-label="Explain" data-tip="Angular momentum J for the mass M, in units where 1 is the limit: any more, and there would be no event horizon. Real black holes can get to about 0.998. The spin drags space around with it.">?</button> <output id="spin-value"></output>
           <input id="spin" type="range" min="0" max="1" step="0.01" value="0" /></label>
-        <label><span id="hot"></span> temperature <button type="button" class="why" aria-label="Explain" data-tip="In its hottest part, without spin. The right end is about what it would really be, for a hole of 26,000 suns that swallows gas as fast as it can. Most of that light would be ultraviolet and X-rays, but what is left is still far too bright for the camera." data-tip-star="Of its hottest spots. The right end is about right for a real one that is still young. Most of that light would be X-rays, but what is left is still far too bright for the camera.">?</button> <output id="temperature-value"></output>
+        <label data-for="hole">Disk temperature <button type="button" class="why" aria-label="Explain" data-tip="In its hottest part, without spin. The right end is about what it would really be, for a hole of 26,000 suns that swallows gas as fast as it can. Most of that light would be ultraviolet and X-rays, but what is left is still far too bright for the camera.">?</button> <output id="temperature-value"></output>
           <input id="temperature" type="range" min="3.18" max="6" step="0.005" value="3.3" /></label>
         <h2>Effects</h2>
         <label><input id="bend" type="checkbox" checked /> Bending of light <button type="button" class="why" aria-label="Explain" data-tip="Light curves near the hole. That is why you can see the far side of the disk above and below it." data-tip-star="Light curves near the star. That is why you can see a large part of its far side. Paint the surface to see how much.">?</button></label>
@@ -169,16 +196,25 @@
         <label><input id="beaming" type="checkbox" checked /> Beaming (brightness) <button type="button" class="why" aria-label="Explain" data-tip="Things look brighter when they move towards you, and dimmer when they move away or are deep down. This is why one side of the disk is brighter." data-tip-star="Things look brighter when they move towards you, and dimmer when they move away or are deep down. If a star turns fast, one side is brighter.">?</button></label>
         <h2>Show</h2>
         <label><input id="disk" type="checkbox" checked /> Accretion disk</label>
-        <label data-for="star"><input id="field" type="checkbox" /> Magnetic field lines</label>
-        <label data-for="star"><input id="beams" type="checkbox" /> Beams <button type="button" class="why" aria-label="Explain" data-tip="Radio waves and other light from the magnetic poles. In reality you would only see a beam when it points at you. Around a star that turns fast they bend, as the light needs time to get out.">?</button></label>
+        <label data-for="star"><input id="beams" type="checkbox" /> Beams <button type="button" class="why" aria-label="Explain" data-tip="Radio waves and other light from the magnetic poles. In reality you would only see a beam when it points at you. The faster the star turns, the more they bend, like water from a garden hose.">?</button></label>
         <label><input id="stars" type="checkbox" checked /> Stars</label>
-        <label><input id="orbiters" type="checkbox" checked /> Things in orbit <button type="button" class="why" aria-label="Explain" data-tip="Jupiter and Earth, in their real sizes, and a clock that is not." data-tip-star="Mars's moon Deimos and the comet 67P, in about their real sizes, and a clock that is not. A planet would be hundreds of times bigger than the star.">?</button></label>
-        <label><input id="trails" type="checkbox" checked /> Orbits and trajectories <button type="button" class="why" aria-label="Explain" data-tip="Bright where something has been, dim where it is going. Orbits this close are not closed ellipses: each lap ends up turned a bit further.">?</button></label>
+        <label><input id="orbiters" type="checkbox" checked /> Things in orbit <button type="button" class="why" aria-label="Explain" data-tip="Jupiter and Earth, in their real sizes. Earth is the tiny dot further out." data-tip-star="Mars's moon Phobos in its real size, and a small asteroid. A planet would be hundreds of times bigger than the star.">?</button></label>
+        <label><input id="clock" type="checkbox" /> Clock in orbit <button type="button" class="why" aria-label="Explain" data-tip="Far bigger than any real one, so that you can read it. The red hand takes 15 seconds for a turn." data-tip-star="A few km big, so that you can read it. The red hand takes less than a millisecond for a turn.">?</button></label>
+        <label><input id="trails" type="checkbox" /> Orbits and trajectories <button type="button" class="why" aria-label="Explain" data-tip="Bright where something has been, dim where it is going. Orbits this close are not closed ellipses: each lap ends up turned a bit further.">?</button></label>
+        <label data-for="star"><input id="field" type="checkbox" /> Magnetic field lines</label>
         <label><input id="grid" type="checkbox" /> Grid around the center</label>
         <label><input id="skyGrid" type="checkbox" /> Grid on the sky</label>
         <label><input id="horizon" type="checkbox" /> Paint the <span id="painted"></span> <button type="button" class="why" aria-label="Explain" data-tip="The dark area is bigger than the hole itself, as light that passes too close gets caught as well. Turn off the bending of light to see the true size." data-tip-star="A square every 15 degrees. Without the bending of light, you could only see half of them.">?</button></label>
         <label><input id="glare" type="checkbox" checked /> Camera glare</label>
+        <label data-for="star"><input id="sound" type="checkbox" /> Sound <button type="button" class="why" aria-label="Explain" data-tip="A click each time a magnetic pole points at you, at the speed of the simulation. In real time, the fastest stars become a tone.">?</button></label>
       </details>
+    </div>
+    <div id="fact" hidden>
+      <strong id="fact-name"></strong>
+      <p id="fact-about"></p>
+      <p id="fact-turns"></p>
+      <p id="fact-pace"></p>
+      <p id="fact-count"></p>
     </div>
     <div id="tip" role="tooltip" hidden></div>
     <div id="drop">

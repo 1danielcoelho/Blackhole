@@ -25,8 +25,11 @@
       temperature: 4500,
     };
     const props = new Props();
-    if (star) props.surround(BODIES[star.body], build(BODIES[star.body], star));
-    else if (spin) props.enter(new Hole(spin));
+    if (star) {
+      const body = { ...BODIES[star.body], ...star };
+      props.surround(body, build(body, star));
+    }
+    if (!star && spin) props.enter(new Hole(spin));
     return { camera, settings, props };
   };
   const checking = new View(canvas, { check: true });
@@ -34,7 +37,7 @@
   /**
    * Where the rays of the row just above the middle end: see CHECK in shader.js. `drop` is for
    * Props.release at T = 0. `seen` is as in Props, and the time at the camera `ahead` of it.
-   * `star` is a `body`, and its `turns` and `radius` for `build`.
+   * `star` is a `body`, and maybe other `turns`, and the `radius` in km.
    */
   window.capture = (options) => {
     const { width, height } = options;
