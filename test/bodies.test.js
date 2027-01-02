@@ -54,7 +54,10 @@ test('every body has its own things in orbit, clear of the surface', () => {
     const props = new Props();
     const hole = build(body, { ...settings, radius: 16 });
     props.surround(body, hole);
-    assert.equal(props.orbiting.length, ORBITING);
+    assert.ok(props.orbiting.length <= ORBITING);
     for (const o of props.orbiting) assert.ok(o.nearest - o.size > hole.floor);
+    // and nothing is left of what belonged to the one before
+    const missing = 2 ** ORBITING - 2 ** props.orbiting.length;
+    assert.ok(props.cells.every((bits, i) => i % 2 || !(bits & missing)));
   }
 });

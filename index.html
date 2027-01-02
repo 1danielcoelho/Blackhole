@@ -142,7 +142,6 @@
       #fact p { margin: 4px 0 0; }
       #fact-about { opacity: 0.75; }
       #fact-turns { margin-top: 10px !important; font-weight: 600; }
-      #fact-count { font-variant-numeric: tabular-nums; }
       @media (max-width: 700px) {
         #fact {
           top: auto;
@@ -198,7 +197,7 @@
         <label><input id="disk" type="checkbox" checked /> Accretion disk</label>
         <label data-for="star"><input id="beams" type="checkbox" /> Beams <button type="button" class="why" aria-label="Explain" data-tip="Radio waves and other light from the magnetic poles. In reality you would only see a beam when it points at you. The faster the star turns, the more they bend, like water from a garden hose.">?</button></label>
         <label><input id="stars" type="checkbox" checked /> Stars</label>
-        <label><input id="orbiters" type="checkbox" checked /> Things in orbit <button type="button" class="why" aria-label="Explain" data-tip="Jupiter and Earth, in their real sizes. Earth is the tiny dot further out." data-tip-star="Mars's moon Phobos in its real size, and a small asteroid. A planet would be hundreds of times bigger than the star.">?</button></label>
+        <label><input id="orbiters" type="checkbox" checked /> Things in orbit <button type="button" class="why" aria-label="Explain" data-tip="Jupiter and Earth, in their real sizes. Earth is the tiny dot further out." data-tip-star="Manhattan in its real size, to compare: 21 km long. To stay in orbit this close, it has to go around more than 300 times per second.">?</button></label>
         <label><input id="clock" type="checkbox" /> Clock in orbit <button type="button" class="why" aria-label="Explain" data-tip="Far bigger than any real one, so that you can read it. The red hand takes 15 seconds for a turn." data-tip-star="A few km big, so that you can read it. The red hand takes less than a millisecond for a turn.">?</button></label>
         <label><input id="trails" type="checkbox" /> Orbits and trajectories <button type="button" class="why" aria-label="Explain" data-tip="Bright where something has been, dim where it is going. Orbits this close are not closed ellipses: each lap ends up turned a bit further.">?</button></label>
         <label data-for="star"><input id="field" type="checkbox" /> Magnetic field lines</label>
@@ -206,7 +205,6 @@
         <label><input id="skyGrid" type="checkbox" /> Grid on the sky</label>
         <label><input id="horizon" type="checkbox" /> Paint the <span id="painted"></span> <button type="button" class="why" aria-label="Explain" data-tip="The dark area is bigger than the hole itself, as light that passes too close gets caught as well. Turn off the bending of light to see the true size." data-tip-star="A square every 15 degrees. Without the bending of light, you could only see half of them.">?</button></label>
         <label><input id="glare" type="checkbox" checked /> Camera glare</label>
-        <label data-for="star"><input id="sound" type="checkbox" /> Sound <button type="button" class="why" aria-label="Explain" data-tip="A click each time a magnetic pole points at you, at the speed of the simulation. In real time, the fastest stars become a tone.">?</button></label>
       </details>
     </div>
     <div id="fact" hidden>
@@ -214,7 +212,6 @@
       <p id="fact-about"></p>
       <p id="fact-turns"></p>
       <p id="fact-pace"></p>
-      <p id="fact-count"></p>
     </div>
     <div id="tip" role="tooltip" hidden></div>
     <div id="drop">

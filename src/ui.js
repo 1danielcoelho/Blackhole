@@ -67,13 +67,12 @@ export class UI {
     $('fact').hidden = !star;
   }
 
-  /** A star is first seen in real time, which then slows down. Else nobody would know how fast they are. */
+  /** A fast star is first seen in real time, which then slows down. Else nobody would know how fast they are. */
   introduce() {
-    this.arrived = 0;
     this.before = null;
     this.glide = null;
     const { slow } = this.own[this.name];
-    if (!slow || this.chosen[this.name]) return;
+    if (!slow || BODIES[this.name].turns < 1 || this.chosen[this.name]) return;
     this.glide = { wait: INTRO[0], from: 0, to: slow, lasts: INTRO[1], past: 0 };
     $('slow').value = 0;
   }
@@ -113,7 +112,6 @@ export class UI {
     const slow = $('slow').valueAsNumber;
     const real = body.star ? (slow < -5.001 ? 0 : 10 ** slow) : $('speed').valueAsNumber;
     settings.speed = real / body.seconds; // T per second
-    settings.sound = $('sound').checked;
     settings.radius = $('radius').valueAsNumber;
     settings.spin = Math.min($('spin').valueAsNumber, FASTEST);
     settings.temperature = Number((10 ** $('temperature').valueAsNumber).toPrecision(2));
@@ -126,7 +124,7 @@ export class UI {
     $('temperature-value').textContent = `${settings.temperature.toLocaleString('en')} K`;
   }
 
-  updateHud(camera, { body, hole, orbiting, seen, watched }) {
+  updateHud(camera, { body, hole, orbiting, seen }) {
     const { effects, show } = this.settings;
     const km = hole.heightAbove(camera) * body.km;
     $('distance').textContent = km > 1e5 ? `${(km / 1e6).toFixed(2)} million km` : `${km.toFixed(1)} km`;
@@ -136,18 +134,15 @@ export class UI {
     const rate = (r) => percent(effects.dilation ? r : 1);
     $('yours').textContent = rate(hole.hoverRate(camera));
     $('orbiting').textContent = rate(orbiting[0].clockRate(seen));
-    $('orbiting-name').textContent = body.star ? 'Phobos' : 'Jupiter';
+    $('orbiting-name').textContent = body.star ? 'Manhattan' : 'Jupiter';
     $('orbiting-row').hidden = !show.orbiters;
     const { star, name, about, turns } = this.settings.body;
     if (!star || body !== this.settings.body) return;
-    this.arrived ||= watched;
     $('fact-name').textContent = name;
     $('fact-about').textContent = about;
     const often = turns < 1 ? `One turn every ${(1 / turns).toFixed(1)} seconds` : `${turns} turns per second`;
-    const count = Math.floor(turns * (watched - this.arrived));
     $('fact-turns').textContent = often;
     $('fact-pace').textContent = this.pace;
-    $('fact-count').textContent = count > 1 ? `It really turned ${count.toLocaleString('en')} times since you got here` : '';
   }
 }
 

@@ -25,8 +25,7 @@ Everything uses units where the speed of light is 1, and so is the horizon's rad
 
 Outside of a star, spacetime is the same as around a black hole, so everything above still works. Rays, falls and orbits just end at the surface.
 
-- **Real ones:** each star in the list exists and turns as fast as it really does. There is no slider for that, as nobody would be surprised by a speed they picked themselves. Instead, a star is first shown in real time, and then time slows down until its turning can be followed. Dropping something slows time down too, as falls take less than a millisecond.
-- **Sound:** a click per turn, which is a tone if it's fast (`sound.js`).
+- **Real ones:** each star in the list exists and turns as fast as it really does. There is no slider for that, as nobody would be surprised by a speed they picked themselves. Instead, a pulsar is first shown in real time, and then time slows down until its turning can be followed. The slow ones start out slowed down, as all you'd see is what's in orbit, rushing around hundreds of times per second. Dropping something slows time down too, as falls take less than a millisecond.
 - **Two shaders:** the one for stars is the same source with `#define STAR`. It takes seconds to compile, so that happens in the background after the page has started.
 - **Collapse:** below 1.125 times the horizon's radius, no star can hold itself up. It then falls in freely, and its surface freezes at the horizon like everything else that falls in.
 - **Fast forward:** an orbit takes milliseconds. If too much time passes per frame to follow things, they are hidden and wait, and only their orbits are shown. The turning of the star is blurred, as in a real camera.
@@ -39,7 +38,7 @@ Outside of a star, spacetime is the same as around a black hole, so everything a
 - Spin goes up to 99.8%, the most a hole can get by swallowing gas.
 - Things that are dropped get less of a push if they'd miss the hole otherwise.
 - Spheres go on straight and keep their shape for the last moment, after their middle has crossed the horizon, until all of them is in. That decides the exact outline of what stays frozen there. That light is always almost black, unless redshift and beaming are off.
-- Planets and moons have their real sizes, and maps from spacecraft. They don't visibly turn, as that takes hours. The small asteroid borrows the map of Phobos. Clocks and balls are far too big. Nothing gets torn apart by tides.
+- Planets and moons have their real sizes, and maps from spacecraft. They don't visibly turn, as that takes hours. The small asteroid borrows the map of Phobos. Around a star it's Manhattan that is in orbit, as few people know how big a moon is. It has its real size and shape, apart from the rock below. Clocks and balls are far too big. Nothing gets torn apart by tides.
 - The sun that lights them is in the sky, but doesn't belong to any real system. Shadows are only those on the far side of each thing itself.
 - The camera's own motion causes no effects: it hovers wherever you put it. A real one couldn't zoom out faster than light.
 - With the bending of light off, rays are straight, and the hole has the size of its horizon.

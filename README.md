@@ -16,6 +16,7 @@ MIT licensed, see [LICENSE](LICENSE).
 - Stars: [d3-celestial](https://github.com/ofrohn/d3-celestial), copyright 2015 Olaf Frohn ([its license](assets/stars.LICENSE.txt)). Packed by the same script.
 - Jupiter, Earth and Neptune: [Solar System Scope](https://www.solarsystemscope.com/textures/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changed by `tools/make-looks.py`: Earth has its clouds, and Neptune its real colour.
 - Phobos: [NASA 3D Resources](https://github.com/nasa/NASA-3D-Resources).
+- Manhattan: contains modified [Copernicus](https://www.copernicus.eu/) Sentinel data 2024, cut out along the [borough boundaries](https://data.cityofnewyork.us/resource/gthc-hcne.geojson) of New York City by `tools/make-island.py`.
 
 `vendor/three.min.js` is three.js 0.188.0 ([its license](vendor/three.LICENSE.txt)), made from the npm package with
 `bun build build/three.module.js --minify --outfile three.min.js`.

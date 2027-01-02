@@ -6,7 +6,7 @@
 
 import { COLLAPSE_SAMPLES } from './bodies.js';
 import { CELLS, FAR, NEAR, SKY_CELLS } from './cells.js';
-import { BALLS, MAX_FALLING, ORBITING, ROWS, SAMPLES, TRAILS } from './props.js';
+import { BALLS, ISLAND, MAX_FALLING, ORBITING, PHOBOS, ROWS, SAMPLES, TRAILS } from './props.js';
 import { OCTAVES, PER_OCTAVE } from './spectrum.js';
 
 export const SHELLS = 7; // of the magnetic field that are drawn
@@ -496,8 +496,65 @@ bool ballAt(int i, float T, bool full, inout Ball ball) {
   return exists;
 }
 
-// toCamera is the way the light went, for somebody riding on the sphere
+// toCamera is the way the light went, for somebody riding on the sphere. For a sphere, normal is
+// also the place on it. For the island, it is the place in units of its size.
 struct Hit { int ball; float z; vec3 normal; float g; float tau; vec3 center; vec3 toCamera; };
+
+#ifdef STAR
+// Manhattan: a flat piece of land, turned to where the camera starts. Its picture has the shape in alpha.
+const mat3 LAND = mat3(${[[1, 0, 0], [0, 0.66, -0.75], [0, 0.75, 0.66]].map((v) => vec3(normalize(v))).join(', ')}); // along, across and up
+const float THICK = 0.09; // in the middle
+const float LAND_LAYER = ${float(ISLAND - 2)};
+
+// How far below the shore the ground reaches, at a place with its depth. Negative outside.
+// Less and less detailed further down, so that it gets narrower there.
+float ground(vec3 p) {
+  float depth = clamp(-p.z / THICK, 0.0, 1.0);
+  float a = textureLod(uLooks, vec3(0.5 + 0.5 * p.x, 0.5 - p.y, LAND_LAYER), 7.0 * sqrt(depth)).a;
+  return abs(p.y) < 0.5 ? a - 0.5 - 0.45 * depth : -1.0;
+}
+
+// Where between two points of a ray it is hit, or -1. All in units of its size.
+float landAt(vec3 p, vec3 q, float from, float to) {
+  p = p * LAND;
+  q = q * LAND;
+  float top = -p.z / q.z, bottom = (-THICK - p.z) / q.z;
+  from = max(from, min(top, bottom));
+  to = min(to, max(top, bottom));
+  if (from >= to) return -1.0;
+  const int STEPS = 24;
+  float part = (to - from) / float(STEPS);
+  for (int i = 0; i <= STEPS; i++) {
+    float z = from + part * float(i);
+    if (ground(p + z * q) > 0.0) {
+      float before = z - part;
+      for (int k = 0; k < 5 && i > 0; k++) {
+        float middle = 0.5 * (before + z);
+        if (ground(p + middle * q) > 0.0) z = middle;
+        else before = middle;
+      }
+      return z;
+    }
+  }
+  return -1.0;
+}
+
+// Streets on top, and rock below. Changes n from a place to the direction that the ground faces.
+vec3 land(inout vec3 n, float pixel) {
+  vec3 p = n * LAND, colour;
+  if (p.z > -0.0015) {
+    n = LAND[2];
+    float size = 0.5 * float(textureSize(uLooks, 0).x);
+    colour = textureLod(uLooks, vec3(0.5 + 0.5 * p.x, 0.5 - p.y, LAND_LAYER), log2(max(pixel * size, 1.0))).rgb;
+  } else {
+    const vec2 e = vec2(0.008, 0.0);
+    vec3 slope = vec3(ground(p + e.xyy) - ground(p - e.xyy), ground(p + e.yxy) - ground(p - e.yxy), ground(p + e.yyx) - ground(p - e.yyx));
+    n = LAND * normalize(-slope - vec3(0, 0, 0.002));
+    colour = 0.8 * textureLod(uLooks, vec3(p.xy + p.z * vec2(1.7, 2.3), ${float(PHOBOS - 2)}), 1.0).rgb;
+  }
+  return colour;
+}
+#endif
 
 float hand(vec2 p, float turns, float reach, float width, float blur) {
   float a = 6.2831853 * fract(turns);
@@ -541,6 +598,10 @@ vec3 paint(Hit hit, float T, float pixel) {
     vec2 sharp = clamp(pixel * vec2(12.0 / (6.2831853 * max(length(n.xz), 0.05)), 6.0 / 3.14159265), 0.01, 0.5);
     vec2 wave = clamp((abs(fract(at * 0.5) - 0.5) - 0.25) * 2.0 / sharp, -1.0, 1.0);
     colour = mix(vec3(0.035, 0.04, 0.05), vec3(0.85), 0.5 + 0.5 * wave.x * wave.y);
+#ifdef STAR
+  } else if (ball.x == ${float(ISLAND)}) {
+    colour = land(n, pixel);
+#endif
   } else {
     // Planets take hours to turn
     float size = float(textureSize(uLooks, 0).x);
@@ -588,6 +649,12 @@ void findBall(Ray from, Ray to, uint near, inout Hit hit) {
     float D = B * B - A * C;
     if (D < 0.0) continue;
     float z = C < 0.0 ? 0.0 : (-B - sqrt(D)) / A;
+#ifdef STAR
+    bool isLand = uBall[i].x == ${float(ISLAND)};
+    if (isLand) z = landAt(p / size, q / size, max(z, 0.0), min((-B + sqrt(D)) / A, hit.z));
+#else
+    const bool isLand = false;
+#endif
     if (z < 0.0 || z > hit.z) continue;
     ballAt(i, mix(from.T, to.T, z), true, a); // that is when the light left
     v = a.velocity / a.rate;
@@ -600,7 +667,8 @@ void findBall(Ray from, Ray to, uint near, inout Hit hit) {
     at.dn = mix(from.dn, to.dn, z);
     at.psi = mix(from.psi, to.psi, z);
     float height = max((uBend ? 1.0 / at.u : radius(at.x)) - uHorizons.x, 1e-5);
-    hit = Hit(i, z, normalize(p + z * q), shiftFrom(frequencyAt(at, height, v, 1.0 / a.rate)), a.tau, a.x, -normalize(q));
+    vec3 spot = p + z * q;
+    hit = Hit(i, z, isLand ? spot / size : normalize(spot), shiftFrom(frequencyAt(at, height, v, 1.0 / a.rate)), a.tau, a.x, -normalize(q));
   }
 }
 

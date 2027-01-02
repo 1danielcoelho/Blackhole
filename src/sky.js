@@ -49,9 +49,9 @@ export function loadMilkyWay(folder, sharp) {
   return { texture, loaded, sharper: loaded.then(() => sharp && show('milkyway.webp')) };
 }
 
-const LOOKS = ['jupiter', 'earth', 'neptune', 'phobos']; // in the order of props.js
+const LOOKS = ['jupiter.jpg', 'earth.jpg', 'neptune.jpg', 'phobos.jpg', 'manhattan.webp']; // in the order of props.js
 
-/** Maps of planets and moons, one layer for each. */
+/** Maps of planets and moons, and a picture of Manhattan from above. One layer for each. */
 export function loadLooks(folder, width) {
   const height = width / 2;
   const size = 4 * width * height;
@@ -63,7 +63,7 @@ export function loadLooks(folder, width) {
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
   const loaded = Promise.all(LOOKS.map(async (name, layer) => {
-    const image = await new THREE.ImageLoader().loadAsync(new URL(`${name}.jpg`, folder).href);
+    const image = await new THREE.ImageLoader().loadAsync(new URL(name, folder).href);
     const context = Object.assign(document.createElement('canvas'), { width, height }).getContext('2d', { willReadFrequently: true });
     context.drawImage(image, 0, 0, width, height);
     texture.image.data.set(context.getImageData(0, 0, width, height).data, size * layer);

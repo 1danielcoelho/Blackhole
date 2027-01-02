@@ -8,7 +8,9 @@ import { Hole, atTimes } from './physics.js';
 // Looks. From JUPITER on, these are the layers of the texture from sky.js.
 export const CLOCK = 0;
 export const BALL = 1;
-const [JUPITER, EARTH, NEPTUNE, PHOBOS] = [2, 3, 4, 5];
+const [JUPITER, EARTH, NEPTUNE] = [2, 3, 4];
+export const PHOBOS = 5;
+export const ISLAND = 6; // flat, and `size` is that of a sphere around it
 export const MAX_FALLING = 8;
 export const SAMPLES = 1024; // per path
 export const ROWS = 3; // per path, in `paths`
@@ -23,6 +25,7 @@ const jupiter = { look: JUPITER, size: around(hole, 69911) };
 const earth = { look: EARTH, size: around(hole, 6371) };
 const phobos = { look: PHOBOS, size: around(quiet, 11.1) };
 const asteroid = { look: PHOBOS, size: around(quiet, 3) };
+const manhattan = { look: ISLAND, size: around(quiet, 10.64) };
 const planets = [jupiter, { look: NEPTUNE, size: around(hole, 24622) }, earth];
 export const BALL_TO_DROP = { look: BALL, size: 0.45 };
 export const CLOCK_TO_DROP = { look: CLOCK, size: 0.45 };
@@ -31,15 +34,14 @@ export const thingsNear = (body) => (body.star ? [phobos, asteroid] : planets);
 /** `tilt` is from the plane of the disk, around a horizontal line in the direction `node`. */
 const CLOCK_ORBIT = { look: CLOCK, size: 0.6, nearest: 6, farthest: 12, tilt: 0.75, node: 5.2, start: -215 };
 const orbitsAround = (body) => (body.star ? [
-  { ...phobos, nearest: 9, farthest: 10.5, tilt: 0.3, node: 1.2, start: -120 },
-  { ...asteroid, nearest: 4.8, farthest: 5.5, tilt: -0.35, node: 3.4, start: -60 },
+  { ...manhattan, nearest: 8, farthest: 9, tilt: 0.3, node: 1.2, start: -120 },
   CLOCK_ORBIT,
 ] : [
   { ...jupiter, nearest: 10, farthest: 18, tilt: 0.45, node: 1.2, start: -40 },
   { ...earth, nearest: 15, farthest: 17, tilt: -0.3, node: 3.4, start: -210 },
   CLOCK_ORBIT,
 ]);
-export const ORBITING = 3;
+export const ORBITING = 3; // at most
 export const BALLS = ORBITING + MAX_FALLING;
 
 // Lines, in this order: for each orbit the part behind and the part ahead, then the falls
@@ -147,6 +149,10 @@ export class Props {
     this.body = body;
     this.shrink = null; // if it's a star that collapsed: its `start`, and what `collapse` in bodies.js returns
     this.orbiting = orbitsAround(body).map((spec) => new Orbit(spec));
+    for (let i = this.orbiting.length; i < ORBITING; i++) {
+      this.mark(0, i, [], 0);
+      for (const side of [0, 1]) this.mark(1, 2 * i + side, [], 0);
+    }
     this.clear();
     this.enter(hole);
   }

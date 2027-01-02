@@ -1,7 +1,6 @@
 import { build, collapse } from './bodies.js';
 import { Camera, NEAREST, control } from './camera.js';
 import { BALL_TO_DROP, CLOCK_TO_DROP, Props, lightDelay, thingsNear } from './props.js';
-import { Pulses } from './sound.js';
 import { UI } from './ui.js';
 import { View } from './view.js';
 
@@ -62,19 +61,6 @@ function rebuild() {
   camera.nearest = Math.max(NEAREST, 1.15 * hole.floor + 0.3);
 }
 
-// --- Sound ------------------------------------------------------------------------------------
-
-const pulses = new Pulses();
-/** One click for each time that the magnetic pole faces us. */
-function hum() {
-  const { hole, T, seen, turned } = props;
-  const { speed, sound } = ui.settings;
-  const r = camera.distance;
-  const late = ui.settings.effects.delay && hole.star ? r - hole.floor + 2 * Math.log((r - 1) / (hole.floor - 1)) : 0;
-  const around = Math.PI / 2 + turned + (T - seen - late) * hole.turning; // the pole is at x
-  pulses.update(sound && !!hole.star, (speed * hole.turning) / (2 * Math.PI), (around - camera.yaw) / (2 * Math.PI));
-}
-
 // --- Loop -----------------------------------------------------------------------------------
 
 let current = ui.settings; // or still those from before, while a star isn't ready yet
@@ -111,7 +97,6 @@ view.renderer.setAnimationLoop(() => {
   advance(Math.min(elapsed, 0.1)); // nothing leaps ahead after a stall
   view.keepPace(elapsed);
   draw();
-  hum();
   if (++frames === 10) view.prepareStar();
 });
 
